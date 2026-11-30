@@ -173,12 +173,93 @@ tests unitaires fonctionnels et ne présente pas d'erreurs détectée par Ruff.
 ### TP 1B – Premier pipeline d'intégration continue
 
 #### Étape 7 – Création du workflow CI
+le premier pipeline d'intégration continue.
 
-À compléter.
+```bash
+git switch -c ci/premier-pipeline
+```
+
+Le fichier [ci.yml](./.github/workflows/ci.yml) a été créé
+dans le dossier `.github/workflows/`.
+
+##### Configuration du workflow
+
+```yaml
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check .
+      - run: pytest --junitxml=rapport-tests.xml
+```
+
+##### Fonctionnement du pipeline
+
+Le workflow se déclenche automatiquement lors :
+
+- D'un push sur la branche `main`.
+- D'une Pull Request à destination de la branche `main`.
+
+Le pipeline exécute les étapes suivantes :
+
+| Étape | Description |
+|---|---|
+| Checkout | Récupération du code source du dépôt. |
+| Setup Python | Configuration de Python 3.12. |
+| Installation des dépendances | Installation des packages nécessaires au projet. |
+| Ruff | Analyse statique et vérification de la qualité du code. |
+| Pytest | Exécution des tests unitaires. |
+| Rapport JUnit | Génération des résultats des tests au format XML. |
+
+##### Sécurité du workflow
+
+Les permissions du workflow sont limitées à `contents: read`
+afin de respecter le principe du moindre privilège.
+
+Le runner GitHub Actions utilise un environnement
+Ubuntu (`ubuntu-latest`).
+
+##### Versionnement
+
+- Branche : `ci/premier-pipeline`
+- Commit : `ci: ajout du premier pipeline CI`
+- Pull Request : [#6 – Premier pipeline CI](https://github.com/alissersdv/vincitasks/pull/6)
+- Statut : fusionnée dans `main`.
+
 
 #### Étape 8 – Observation de l'exécution
 
-À compléter.
+Le premier pipeline CI a été exécuté avec succès
+après la fusion de la Pull Request n°6.
+
+| Indicateur | Résultat |
+|---|---|
+| Statut du pipeline | Success |
+| Durée totale du workflow | 12 secondes |
+| Durée du job test | 9 secondes |
+| Durée de pip install | À compléter |
+| Déclencheur | Push sur main |
+| Nombre d'avertissements | 1 |
+
+![alt text](image-3.png)
+
+
 
 #### Étape 9 – Échec volontaire d'un test
 
