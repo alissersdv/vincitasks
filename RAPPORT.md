@@ -23,7 +23,7 @@ Le dépôt public VinciTasks a été créé sur GitHub.
 | Durée des tests | 0,16 seconde |
 | Ruff | All checks passed! |
 
-![alt text](image.png)
+![alt text](captures/image.png)
 
 #### Étape 2 – Règles de contribution
 
@@ -77,7 +77,7 @@ La tentative de push a été refusée par GitHub.
 
 **Message d'erreur obtenu :**
 
-![alt text](image-1.png)
+![alt text](captures/image-1.png)
 
 Ce résultat confirme qu'il est obligatoire de passer
 par une Pull Request pour modifier la branche principale.
@@ -90,7 +90,7 @@ git reset --keep origin/main
 
 **Capture d'écran du refus :**
 
-![Refus du push direct sur main](captures/refus-push-main.png)
+![Refus du push direct sur main](captures/image-1.png)
 
 #### Étape 5 – Ajout de la priorité des tâches
 
@@ -129,7 +129,7 @@ Une priorité invalide entraîne une réponse HTTP 400.
 | `test_invalid_priority` | Vérifier le refus d'une priorité invalide. | PASSED |
 
 ##### Résultats des vérifications
-![alt text](image-2.png)
+![alt text](captures/image-2.png)
 
 Une erreur Ruff W292 concernant l'absence de retour
 à la ligne en fin de fichier a été détectée puis corrigée
@@ -257,7 +257,7 @@ après la fusion de la Pull Request n°6.
 | Déclencheur | Push sur main |
 | Nombre d'avertissements | 1 |
 
-![alt text](image-3.png)
+![alt text](captures/image-3.png)
 
 
 
@@ -307,7 +307,7 @@ AssertionError: assert 'ok' == 'ko'
 
 **Capture d'écran du pipeline en échec :**
 
-![Échec volontaire du pipeline CI](image-4.png)
+![Échec volontaire du pipeline CI](captures/image-4.png)
 
 ##### Correction de l'erreur
 
@@ -331,7 +331,7 @@ Après la correction, le pipeline CI est revenu au vert.
 
 **Capture d'écran du pipeline après correction :**
 
-![Retour au vert du pipeline CI](image-5.png)
+![Retour au vert du pipeline CI](captures/image-5.png)
 
 ##### Analyse du temps de détection
 
@@ -397,7 +397,7 @@ les autres exécutions de la matrice lorsqu'un test
 | Tests (Python 3.11) | 3.11 | Success |
 | Tests (Python 3.12) | 3.12 | Success |
 
-![Exécution des jobs du pipeline CI](image-6.png)
+![Exécution des jobs du pipeline CI](captures/image-6.png)
 
 ##### Archivage des rapports JUnit
 
@@ -479,7 +479,7 @@ la clé du cache à partir du fichier de dépendances.
 | Tests (Python 3.11) | 13 secondes | Success |
 | Tests (Python 3.12) | 11 secondes | Success |
 
-![Exécution du pipeline avec le cache pip](image-7.png)
+![Exécution du pipeline avec le cache pip](captures/image-7.png)
 ##### Résultats des jobs
 
 | Job | Sans cache (CI #10) | Premier passage (CI #11) | Second passage (CI #12) | Statut |
@@ -488,7 +488,7 @@ la clé du cache à partir du fichier de dépendances.
 | Tests (Python 3.11) | 13 s | 15 s | 14 s | Success |
 | Tests (Python 3.12) | 11 s | 11 s | 12 s | Success |
 
-![Exécution du pipeline avec le cache pip](image-7.png)
+![Exécution du pipeline avec le cache pip](captures/image-7.png)
 
 ##### Comparaison des durées globales
 
@@ -505,7 +505,7 @@ avec le cache activé.
 Cependant, l'exécution sans cache reste la plus rapide,
 avec une durée totale de 30 secondes.
 
-![Comparaison des exécutions du pipeline](image-8.png)
+![Comparaison des exécutions du pipeline](captures/image-8.png)
 
 ##### Comparaison des durées d'installation des dépendances
 
@@ -592,7 +592,7 @@ Les trois checks suivants ont été rendus obligatoires :
 - Tests (Python 3.11)
 - Tests (Python 3.12)
 
-![Configuration des checks obligatoires](image-10.png)
+![Configuration des checks obligatoires](captures/image-10.png)
 
 ##### Vérification du fonctionnement
 
@@ -623,7 +623,7 @@ de la branche `main`.
 
 GitHub Actions a détecté deux checks en échec.
 
-![Échec des checks obligatoires](image-9.png)
+![Échec des checks obligatoires](captures/image-9.png)
 
 La réussite des trois checks étant obligatoire,
 la fusion ne peut pas être autorisée tant que
@@ -655,7 +655,7 @@ Les trois checks obligatoires sont désormais réussis.
 
 Deux artefacts JUnit ont également été générés.
 
-![Retour au vert du pipeline CI](image-11.png)
+![Retour au vert du pipeline CI](captures/image-11.png)
 
 ##### Versionnement
 
@@ -696,7 +696,7 @@ s'exécute avec succès et `failing` en cas d'échec.
 
 La présence du badge a été vérifiée sur la branche `main`.
 
-![Badge CI passing dans le README](image-12.png)
+![Badge CI passing dans le README](captures/image-12.png)
 
 ##### Gestion des exécutions concurrentes
 
@@ -901,7 +901,7 @@ test:
 
 [Consulter le pipeline GitLab](https://gitlab.com/abdallahlissersdv/vincitasks/-/pipelines/3133613713)
 
-![alt text](gitlab.png)
+![alt text](captures/gitlab.png)
 
 ### Comparaison des syntaxes GitHub Actions et GitLab CI
 
