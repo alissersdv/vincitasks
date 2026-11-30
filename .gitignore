@@ -1,0 +1,18 @@
+# Environnement virtuel Python
+.venv/
+venv/
+
+# Fichiers compilés Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Caches
+.pytest_cache/
+.ruff_cache/
+
+# Rapports de tests
+rapport-tests.xml
+
+# Variables d'environnement
+.env
