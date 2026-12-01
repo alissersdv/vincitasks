@@ -1,0 +1,73 @@
+name: Rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version Docker à restaurer (exemple : 1.0.0)"
+        required: true
+        type: string
+
+jobs:
+  rollback:
+    name: Rollback production
+    runs-on: ubuntu-latest
+
+    environment: production
+
+    permissions:
+      contents: read
+      packages: read
+
+    steps:
+      - name: Checkout du dépôt
+        uses: actions/checkout@v4
+
+      - name: Connexion à GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Vérification et récupération de l'image
+        id: reference
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}:${VERSION}"
+
+          if ! docker pull "$IMAGE"; then
+            echo "::error::Image indisponible : $IMAGE"
+            exit 1
+          fi
+
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+      - name: Rollback en production
+        env:
+          IMAGE: ${{ steps.reference.outputs.image }}
+        run: bash scripts/deploy.sh production "$IMAGE"
+
+      - name: Smoke test après rollback
+        env:
+          VERSION: ${{ inputs.version }}
+        run: bash scripts/smoke-test.sh "$VERSION"
+
+      - name: Résumé du rollback
+        env:
+          VERSION: ${{ inputs.version }}
+          IMAGE: ${{ steps.reference.outputs.image }}
+        run: |
+          {
+            echo "## Rollback en production"
+            echo ""
+            echo "| Indicateur | Valeur |"
+            echo "|---|---|"
+            echo "| Environnement | production |"
+            echo "| Version restaurée | ${VERSION} |"
+            echo "| Image | ${IMAGE} |"
+            echo "| Déclencheur | ${GITHUB_ACTOR} |"
+            echo "| Date UTC | $(date -u) |"
+            echo "| Statut | Succès |"
+          } >> "$GITHUB_STEP_SUMMARY"
