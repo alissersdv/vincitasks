@@ -1499,28 +1499,1040 @@ de versionnement de l'image Docker.
 - Registre : GitHub Container Registry.
 - Statut : image publiée avec succès.
 
-##### Conclusion
+---
 
-La première version Docker de VinciTasks a été
-publiée avec succès dans GitHub Container Registry.
+### TP 2B – Déploiement continu en recette et en production
 
-L'utilisation d'un digest SHA256 permet de garantir
-l'identification exacte de l'image lors des futurs
-déploiements.
+#### Étape 5 – Créer les environnements
 
+##### Objectif
 
+L'objectif de cette étape est de mettre en place deux
+environnements de déploiement dans GitHub Actions :
 
+- Recette : environnement de validation automatique.
+- Production : environnement protégé nécessitant
+  une approbation humaine avant le déploiement.
+
+Cette séparation permet de contrôler le passage
+d'une version en production après sa validation
+dans l'environnement de recette.
+
+##### Création des environnements
+
+Les deux environnements ont été créés depuis :
+
+Settings > Environments > New environment
 
 ![Listes environnements](captures/jour2/image-10.png)
+
+##### Configuration de l'environnement recette
+
+L'environnement `recette` est configuré pour permettre
+un déploiement automatique sans intervention humaine.
+
+| Paramètre | Configuration |
+|---|---|
+| Nom | recette |
+| Required reviewers | Désactivé |
+| Wait timer | Désactivé |
+| Branche autorisée | main |
+| Tags autorisés | v* |
+| Contournement administrateur | Autorisé |
+
 ![recette](captures/jour2/image-11.png)
+
+Cette configuration permet de tester automatiquement
+les images Docker provenant de la branche principale
+ou d'un tag de version.
+
+##### Configuration de l'environnement production
+
+L'environnement `production` dispose de règles de
+protection supplémentaires.
+
+| Paramètre | Configuration |
+|---|---|
+| Nom | production |
+| Required reviewers | Activé |
+| Approbateur 1 | valentinsdv |
+| Approbateur 2 | nesschtn |
+| Prevent self-review | Activé |
+| Wait timer | Désactivé |
+| Branche autorisée | main |
+| Tags autorisés | v* |
+| Contournement administrateur | Interdit |
 
 ![production](captures/jour2/image-12.png)
 
+L'option `Prevent self-review` empêche la personne
+ayant déclenché le workflow d'approuver elle-même
+son déploiement.
 
+L'approbation d'un seul des approbateurs autorisés
+est nécessaire pour poursuivre le déploiement.
 
+Le contournement des règles de protection par les
+administrateurs a également été désactivé afin de
+renforcer le contrôle des mises en production.
 
+##### Comparaison des environnements
+
+| Critère | Recette | Production |
+|---|---|---|
+| Déploiement automatique | Oui | Après approbation |
+| Validation humaine | Non | Obligatoire |
+| Auto-approbation | Non applicable | Interdite |
+| Branche autorisée | main | main |
+| Tags autorisés | v* | v* |
+
+##### Conclusion
+
+La configuration des environnements permet de séparer
+la validation technique de la décision de mise en
+production.
+
+Ce mécanisme constitue une barrière supplémentaire
+avant le déploiement d'une nouvelle version.
+
+---
+
+#### Étape 6 – Créer les jobs de déploiement
+
+##### Objectif
+
+L'objectif de cette étape est de compléter le pipeline
+CD afin d'automatiser le déploiement de VinciTasks
+en recette puis en production.
+
+Les deux environnements doivent utiliser exactement
+la même image Docker, identifiée par son digest SHA256.
+
+Dans le cadre de ce TP, les déploiements sont simulés
+directement sur les runners GitHub Actions.
+
+Aucun serveur de production permanent n'est utilisé.
+
+##### Création du fichier .gitattributes
+
+Un fichier `.gitattributes` a été créé à la racine
+du dépôt avec le contenu suivant :
+
+```gitattributes
+*.sh text eol=lf
+```
+
+Cette configuration impose l'utilisation des fins
+de ligne LF pour les scripts Shell.
+
+Elle permet d'éviter les problèmes de compatibilité
+entre les environnements Windows et Linux.
+
+##### Création du script de déploiement
+
+Le fichier `scripts/deploy.sh` a été créé.
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+ENV_NAME="$1"; IMAGE="$2"
+
+echo "Déploiement de ${IMAGE} sur ${ENV_NAME}"
+
+docker rm -f "vincitasks-${ENV_NAME}" \
+  >/dev/null 2>&1 || true
+
+docker run -d --name "vincitasks-${ENV_NAME}" \
+  -p 8000:8000 "${IMAGE}"
+```
+
+Le script reçoit deux arguments :
+
+- Le nom de l'environnement cible.
+- La référence de l'image Docker à déployer.
+
+| Instruction | Rôle |
+|---|---|
+| set -e | Arrêter le script lorsqu'une commande échoue. |
+| set -u | Détecter les variables non définies. |
+| pipefail | Détecter les erreurs dans les pipelines Bash. |
+| docker rm -f | Supprimer l'ancien conteneur s'il existe. |
+| docker run -d | Démarrer le nouveau conteneur en arrière-plan. |
+| -p 8000:8000 | Publier le port de l'application. |
+
+Ce script peut être utilisé pour les deux
+environnements de déploiement.
+
+##### Création du script de smoke test
+
+Le fichier `scripts/smoke-test.sh` a été créé.
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+EXPECTED="$1"
+
+for i in $(seq 1 20); do
+  if BODY=$(curl -fsS http://localhost:8000/health); then
+    echo "$BODY" | grep -q "\"version\":\"${EXPECTED}\"" && exit 0
+    echo "Version inattendue : $BODY"; exit 1
+  fi
+  sleep 2
+done
+
+echo "L'application ne répond pas"; exit 1
+```
+
+Le script effectue jusqu'à 20 tentatives de connexion
+à la route `/health`, avec une attente de deux secondes
+entre les tentatives infructueuses.
+
+Il vérifie également que la version retournée par
+l'application correspond à la version attendue.
+
+| Situation | Code de retour |
+|---|---|
+| Application disponible et version correcte | 0 |
+| Application disponible mais version incorrecte | 1 |
+| Application indisponible après les tentatives | 1 |
+
+##### Validation de la syntaxe des scripts
+
+La syntaxe des deux scripts a été vérifiée avec
+les commandes suivantes :
+
+```bash
+bash -n scripts/deploy.sh
+bash -n scripts/smoke-test.sh
+```
+
+Aucune erreur de syntaxe n'a été affichée.
+
+##### Test local du déploiement
+
+Le script de déploiement a été testé en utilisant
+l'image Docker construite lors de l'étape 2.
+
+```bash
+bash scripts/deploy.sh recette vincitasks:local
+```
+
+Le conteneur `vincitasks-recette` a été démarré
+avec succès.
+
+##### Test positif du smoke test
+
+Le smoke test a été exécuté avec la version correcte.
+
+```bash
+bash scripts/smoke-test.sh 0.0.1-local
+echo "Code de retour : $?"
+```
+
+Résultat obtenu :
+
+```text
+Code de retour : 0
+```
+
+Une erreur temporaire de connexion curl a été observée
+lors du démarrage du conteneur.
+
+Le mécanisme de tentatives successives a permis de
+poursuivre les vérifications jusqu'à ce que
+l'application soit disponible.
+
+Le code de retour 0 confirme la réussite du smoke test.
+
+##### Test négatif du smoke test
+
+Un deuxième test a été réalisé volontairement
+avec une version incorrecte.
+
+```bash
+bash scripts/smoke-test.sh 9.9.9
+echo "Code de retour : $?"
+```
+
+Résultat obtenu :
+
+```text
+Version inattendue : {"status":"ok","version":"0.0.1-local"}
+Code de retour : 1
+```
+
+Ce résultat confirme que le script détecte une
+différence entre la version attendue et la version
+réellement déployée.
 
 ![scripts + tests](captures/jour2/image-13.png)
+
+##### Vérification du healthcheck Docker
+
+L'état de santé du conteneur a été vérifié avec :
+
+```bash
+docker inspect --format '{{.State.Health.Status}}' \
+  vincitasks-recette
+
+curl http://localhost:8000/health
+```
+
+Résultat obtenu :
+
+```text
+healthy
+{"status":"ok","version":"0.0.1-local"}
+```
+
+| Vérification | Résultat | Statut |
+|---|---|---|
+| Démarrage du conteneur | Réussi | Success |
+| Smoke test positif | Code 0 | Success |
+| Smoke test négatif | Code 1 attendu | Success |
+| Healthcheck Docker | healthy | Success |
+| Statut de l'application | ok | Success |
+| Version retournée | 0.0.1-local | Success |
+
+Le conteneur a ensuite été supprimé :
+
+```bash
+docker rm -f vincitasks-recette
+```
+
+![résultats local docker avec health](captures/jour2/image-14.png)
+
+##### Modification du workflow CD
+
+Le fichier `.github/workflows/cd.yml` a été complété
+afin d'ajouter deux jobs de déploiement :
+
+- `deploy-recette`
+- `deploy-production`
+
+Le job `image` expose désormais deux sorties :
+
+```yaml
+outputs:
+  version: ${{ steps.meta.outputs.version }}
+  image: ${{ steps.reference.outputs.image }}
+```
+
+La première sortie contient la version de l'application.
+
+La seconde contient la référence immuable de l'image
+Docker publiée dans GHCR.
+
+##### Génération de la référence immuable
+
+Une nouvelle étape a été ajoutée au job `image` :
+
+```yaml
+- name: Génération de la référence immuable
+  id: reference
+  env:
+    DIGEST: ${{ steps.build.outputs.digest }}
+  run: |
+    echo "image=ghcr.io/${GITHUB_REPOSITORY,,}@${DIGEST}" >> "$GITHUB_OUTPUT"
+```
+
+La variable `${GITHUB_REPOSITORY,,}` permet de convertir
+le nom du dépôt en minuscules.
+
+Le fichier `$GITHUB_OUTPUT` permet de transmettre
+la référence de l'image aux jobs suivants.
+
+##### Job de déploiement en recette
+
+```yaml
+deploy-recette:
+  name: Deploy recette
+  runs-on: ubuntu-latest
+  needs: image
+
+  environment: recette
+
+  permissions:
+    contents: read
+    packages: read
+
+  steps:
+    - name: Checkout du dépôt
+      uses: actions/checkout@v4
+
+    - name: Connexion à GHCR
+      uses: docker/login-action@v3
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: Déploiement en recette
+      env:
+        IMAGE: ${{ needs.image.outputs.image }}
+      run: bash scripts/deploy.sh recette "$IMAGE"
+
+    - name: Smoke test recette
+      env:
+        VERSION: ${{ needs.image.outputs.version }}
+      run: bash scripts/smoke-test.sh "$VERSION"
+```
+
+Le job de recette dépend du job `image`.
+
+Il récupère la référence immuable de l'image Docker,
+déploie le conteneur puis vérifie la version
+de l'application.
+
+##### Job de déploiement en production
+
+```yaml
+deploy-production:
+  name: Deploy production
+  runs-on: ubuntu-latest
+  needs: [image, deploy-recette]
+
+  environment: production
+
+  permissions:
+    contents: read
+    packages: read
+
+  steps:
+    - name: Checkout du dépôt
+      uses: actions/checkout@v4
+
+    - name: Connexion à GHCR
+      uses: docker/login-action@v3
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: Déploiement en production
+      env:
+        IMAGE: ${{ needs.image.outputs.image }}
+      run: bash scripts/deploy.sh production "$IMAGE"
+
+    - name: Smoke test production
+      env:
+        VERSION: ${{ needs.image.outputs.version }}
+      run: bash scripts/smoke-test.sh "$VERSION"
+
+    - name: Résumé du déploiement
+      env:
+        IMAGE: ${{ needs.image.outputs.image }}
+        VERSION: ${{ needs.image.outputs.version }}
+      run: |
+        {
+          echo "## Déploiement en production"
+          echo ""
+          echo "| Indicateur | Valeur |"
+          echo "|---|---|"
+          echo "| Environnement | production |"
+          echo "| Image | ${IMAGE} |"
+          echo "| Version | ${VERSION} |"
+          echo "| Commit | ${GITHUB_SHA} |"
+          echo "| Auteur | $(git log -1 --format=%an) |"
+          echo "| Déclencheur | ${GITHUB_ACTOR} |"
+          echo "| Statut | Succès |"
+        } >> "$GITHUB_STEP_SUMMARY"
+```
+
+Le déploiement en production dépend de la réussite
+des jobs `image` et `deploy-recette`.
+
+L'environnement `production` impose également
+une approbation humaine avant son exécution.
+
+Le résumé généré dans `$GITHUB_STEP_SUMMARY`
+permet d'améliorer la traçabilité du déploiement.
+
+##### Gestion des permissions
+
+Le principe du moindre privilège est appliqué
+individuellement à chaque job.
+
+| Permission | image | deploy-recette | deploy-production |
+|---|---|---|---|
+| contents | read | read | read |
+| packages | write | read | read |
+| Autres permissions | Aucune | Aucune | Aucune |
+
+Seul le job de construction dispose de la permission
+d'écriture dans GitHub Container Registry.
+
+Les jobs de déploiement disposent uniquement des
+permissions nécessaires pour récupérer le code
+source et télécharger les images.
+
+##### Déploiement par digest
+
+Les environnements utilisent une référence de
+la forme suivante :
+
+```text
+ghcr.io/alissersdv/vincitasks@sha256:...
+```
+
+Cette méthode garantit que la recette et la
+production utilisent exactement la même image.
+
+
+##### Conclusion
+
+Les scripts de déploiement et de smoke test
+ont été validés localement.
+
+Le pipeline CD permet désormais de transmettre
+une image immuable entre les différentes étapes
+du processus de déploiement.
+
+---
+
+#### Étape 7 – Dérouler le processus complet
+
+##### Objectif
+
+L'objectif de cette étape est de valider l'ensemble
+du processus de déploiement continu :
+
+1. Construction de l'image Docker.
+2. Publication de l'image dans GHCR.
+3. Déploiement automatique en recette.
+4. Validation du smoke test.
+5. Approbation humaine.
+6. Déploiement en production.
+7. Validation finale et traçabilité.
+
+##### Première tentative de déploiement
+
+Une première Pull Request a été créée depuis
+la branche `feat/deploiement-continu`.
+
+- Pull Request : #25.
+
+Les scripts de déploiement et le fichier
+`.gitattributes` ont été intégrés dans `main`.
+
+Cependant, lors de l'exécution du pipeline CD #4,
+seul le job de construction et de publication
+Docker a été exécuté.
+
+##### Analyse du problème
+
+La configuration distante du workflow a été
+inspectée avec la commande suivante :
+
+```bash
+git fetch origin
+git show origin/main:.github/workflows/cd.yml
+```
+
+Cette vérification a montré que le fichier `cd.yml`
+contenait encore la configuration de l'étape 3.
+
+Les deux jobs de déploiement n'avaient pas été
+intégrés dans le commit de la première Pull Request.
+
+##### Correction du problème
+
+Le workflow CD a été complété avec les sorties
+du job `image` et les deux jobs de déploiement.
+
+Une branche de correction a été créée :
+
+```text
+fix/jobs-deploiement
+```
+
+| Indicateur | Résultat |
+|---|---|
+| Commit de correction | ef22c95 |
+| Fichier modifié | .github/workflows/cd.yml |
+| Lignes ajoutées | 95 |
+| Lignes supprimées | 1 |
+| Pull Request | #26 |
+
+La Pull Request #26 a ensuite été fusionnée
+dans la branche principale.
+
+##### Exécution du pipeline complet
+
+La fusion de la Pull Request #26 a déclenché
+automatiquement le pipeline CD #5.
+
+Le pipeline contient désormais les trois jobs
+attendus :
+
+```text
+Build and publish Docker image
+             |
+             v
+       Deploy recette
+             |
+             v
+    Approbation humaine
+             |
+             v
+      Deploy production
+```
+
+##### Validation du déploiement en recette
+
+Le job `Deploy recette` a été exécuté
+automatiquement après la publication de l'image.
+
+Le conteneur a été démarré à partir de la référence
+immuable de l'image Docker.
+
+Le smoke test a validé le fonctionnement de
+l'application et sa version.
+
+La réussite du job a permis de poursuivre le
+processus de déploiement.
+
+##### Attente d'approbation en production
+
+Après la réussite du déploiement en recette,
+le job `Deploy production` est passé en attente
+d'approbation humaine.
+
+Le message suivant a été affiché :
+
+```text
+Waiting for review: production needs approval
+to start deploying changes.
+```
+
+Ce comportement confirme que les règles de
+protection de l'environnement `production`
+sont prises en compte par GitHub Actions.
+
+La production ne peut pas être déployée
+automatiquement sans validation.
+
+![alt text](captures/jour2/image-16.png)
+
+##### Approbation du déploiement
+
+Le déploiement a été approuvé depuis
+l'interface GitHub Actions.
+
+La procédure d'approbation est la suivante :
+
+Actions > CD > Summary > Review deployments
+> production > Approve and deploy
+
+Après cette validation, le job de déploiement
+en production a été exécuté avec succès.
+
+##### Résultats du pipeline CD #5
+
+| Job | Durée | Statut |
+|---|---:|---|
+| Build and publish Docker image | 24 s | Success |
+| Deploy recette | 10 s | Success |
+| Deploy production | 10 s | Success |
+
+| Indicateur | Résultat |
+|---|---|
+| Workflow | CD #5 |
+| Pull Request | #26 |
+| Commit de fusion | 45e8c7e |
+| Branche | main |
+| Durée totale | 4 min 11 s |
+| Durée du build Docker | 8 s |
+| Cache utilisé | 25 % |
+| Nombre d'artefacts | 1 |
+| Taille de l'artefact Docker Build | 43,57 Ko |
+| Statut global | Success |
+
+Les trois jobs se sont exécutés avec succès.
+
+La durée totale comprend notamment le temps
+d'attente de l'approbation humaine.
+##### Comparaison des performances du build Docker
+
+Les performances du pipeline CD #5 ont été
+comparées avec celles du premier pipeline CD.
+
+| Indicateur | CD #1 | CD #5 |
+|---|---:|---:|
+| Durée du job de construction | 36 s | 24 s |
+| Durée du build Docker | 15 s | 8 s |
+| Cache utilisé | 0 % | 25 % |
+| Statut | Success | Success |
+
+Le temps de construction Docker est passé
+de 15 secondes à 8 secondes.
+
+Calcul de la réduction observée :
+
+```text
+((15 - 8) / 15) × 100 = 46,67 %
+```
+
+Une réduction de 7 secondes, soit environ 46,67 %,
+a été observée entre les deux constructions.
+
+Le taux de cache est passé de 0 % à 25 %.
+
+
+
+##### Traçabilité du déploiement
+
+Le pipeline est configuré pour générer un résumé
+de déploiement dans `$GITHUB_STEP_SUMMARY`.
+
+Ce résumé contient les informations suivantes :
+
+- Environnement cible.
+- Référence immuable de l'image Docker.
+- Version déployée.
+- Identifiant du commit.
+- Auteur du commit.
+- Personne ayant déclenché le workflow.
+- Statut du déploiement.
+
+Cette configuration facilite l'identification
+de la version déployée en cas d'incident.
+
+##### Versionnement
+
+| Indicateur | Résultat |
+|---|---|
+| Branche initiale | feat/deploiement-continu |
+| Pull Request initiale | #25 |
+| Branche de correction | fix/jobs-deploiement |
+| Commit de correction | ef22c95 |
+| Pull Request de correction | #26 |
+| Commit de fusion | 45e8c7e |
+| Pipeline final | CD #5 |
+| Statut | Success |
+
+- [Pull Request #25](https://github.com/alissersdv/vincitasks/pull/25)
+- [Pull Request #26](https://github.com/alissersdv/vincitasks/pull/26)
+- [Workflow CD](https://github.com/alissersdv/vincitasks/actions/workflows/cd.yml)
+
+
+
+### TP 2C – Release automatique et rollback
+
+#### Étape 8 – Automatiser la création des releases GitHub
+
+##### Objectif
+
+Automatiser la publication d'une release GitHub après un déploiement réussi en production, uniquement lorsqu'un tag de version est publié.
+
+##### Configuration du workflow CD
+
+Le fichier `.github/workflows/cd.yml` a été complété avec le job suivant :
+
+```yaml
+  release:
+    name: Create GitHub Release
+    runs-on: ubuntu-latest
+    needs: deploy-production
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout du dépôt
+        uses: actions/checkout@v4
+      - name: Publication de la release
+        run: gh release create "$GITHUB_REF_NAME" --generate-notes --verify-tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+```
+
+Le job dépend de la réussite du déploiement en production. La condition limite son exécution aux tags commençant par `v`. La permission `contents: write` autorise la création de la release et `--generate-notes` génère automatiquement les notes de version. L'option `--verify-tag` vérifie l'existence du tag.
+
+##### Validation sur la branche principale
+
+La branche `feat/release-automatique` a été intégrée via la Pull Request #28. Le pipeline CD #7 a confirmé que le job de publication est ignoré lors d'un push classique sur `main`.
+
+| Job | Durée | Statut |
+|---|---:|---|
+| Build and publish Docker image | 26 s | Success |
+| Deploy recette | 15 s | Success |
+| Deploy production | 14 s | Success |
+| Create GitHub Release | 0 s | Skipped |
+
+Durée globale : 4 min 18 s. Commit de fusion : `4583f1f`.
+
+![Pipeline CD avec release ignorée](captures/jour2/image-17.png)
+
+##### Publication de la version v1.1.0
+
+```bash
+git fetch origin --tags
+git tag -a v1.1.0 origin/main -m "Version 1.1.0 - Déploiement continu et release automatique"
+git show --no-patch v1.1.0
+git push origin v1.1.0
+```
+
+La release a été publiée automatiquement par `github-actions` après le déploiement en production.
+
+| Indicateur | Résultat |
+|---|---|
+| Tag Git | v1.1.0 |
+| Version Docker | 1.1.0 |
+| Commit | 4583f1f |
+| Publication | github-actions |
+| Notes de version | Générées automatiquement |
+| Changelog | v1.0.0...v1.1.0 |
+| Pull Requests répertoriées | 5 (#24 à #28) |
+| Statut | Latest |
+
+![Release automatique v1.1.0](captures/jour2/image-18.png)
+
+##### Justification du versionnement
+
+Le passage de `v1.0.0` à `v1.1.0` correspond aux évolutions du processus de livraison : déploiements en recette et production, approbation humaine et publication automatique des releases. Dans le scénario du sujet, l'incrément mineur est associé à l'ajout de la priorité. Cette fonctionnalité était cependant déjà présente dans notre version `v1.0.0` depuis le Jour 1 ; elle ne constitue donc pas une nouvelle fonctionnalité applicative de cette release. L'incrément mineur est conservé pour respecter le scénario du TP.
+
+- [Pull Request #28](https://github.com/alissersdv/vincitasks/pull/28)
+- [Release v1.1.0](https://github.com/alissersdv/vincitasks/releases/tag/v1.1.0)
+
+---
+
+#### Étape 9 – Créer un workflow de rollback
+
+##### Objectif
+
+Permettre le redéploiement manuel d'une version antérieure de VinciTasks depuis GHCR, avec approbation humaine et contrôle de la version restaurée.
+
+##### Configuration du workflow
+
+Le fichier `.github/workflows/rollback.yml` a été créé sur la branche `feat/rollback`.
+
+```yaml
+name: Rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version Docker à restaurer (exemple : 1.0.0)"
+        required: true
+        type: string
+
+jobs:
+  rollback:
+    name: Rollback production
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout du dépôt
+        uses: actions/checkout@v4
+      - name: Connexion à GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Vérification et récupération de l'image
+        id: reference
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}:${VERSION}"
+          if ! docker pull "$IMAGE"; then
+            echo "::error::Image indisponible : $IMAGE"
+            exit 1
+          fi
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+      - name: Rollback en production
+        env:
+          IMAGE: ${{ steps.reference.outputs.image }}
+        run: bash scripts/deploy.sh production "$IMAGE"
+      - name: Smoke test après rollback
+        env:
+          VERSION: ${{ inputs.version }}
+        run: bash scripts/smoke-test.sh "$VERSION"
+      - name: Résumé du rollback
+        env:
+          VERSION: ${{ inputs.version }}
+          IMAGE: ${{ steps.reference.outputs.image }}
+        run: |
+          {
+            echo "## Rollback en production"
+            echo ""
+            echo "| Indicateur | Valeur |"
+            echo "|---|---|"
+            echo "| Environnement | production |"
+            echo "| Version restaurée | ${VERSION} |"
+            echo "| Image | ${IMAGE} |"
+            echo "| Déclencheur | ${GITHUB_ACTOR} |"
+            echo "| Date UTC | $(date -u) |"
+            echo "| Statut | Succès |"
+          } >> "$GITHUB_STEP_SUMMARY"
+```
+
+##### Fonctionnement et sécurité
+
+| Élément | Rôle |
+|---|---|
+| workflow_dispatch | Déclenchement manuel |
+| inputs.version | Version obligatoire à restaurer |
+| environment: production | Application des règles d'approbation |
+| contents: read | Lecture du dépôt |
+| packages: read | Téléchargement de l'image GHCR |
+| docker pull | Vérification de la disponibilité de l'image |
+| exit 1 | Échec explicite si l'image est indisponible |
+| deploy.sh | Réutilisation du script de déploiement |
+| smoke-test.sh | Vérification de la version restaurée |
+| GITHUB_STEP_SUMMARY | Traçabilité de l'opération |
+
+Le workflow utilise le tag Docker fourni. Contrairement à un digest, un tag peut être réaffecté. Une amélioration serait de résoudre le tag en digest avant le déploiement.
+
+##### Validation de la Pull Request
+
+| Indicateur | Résultat |
+|---|---|
+| Pull Request | #29 |
+| Commit de fusion | 2c451d3 |
+| Pipeline CI | #46 |
+| Durée globale | 30 s |
+| Lint (ruff) | Success |
+| Tests Python 3.11 | Success |
+| Tests Python 3.12 | Success |
+| Artefacts | 2 |
+
+![Validation CI de la Pull Request rollback](captures/jour2/image-19.png)
+
+La réussite de la CI confirme les vérifications du projet, mais la validation fonctionnelle du rollback est réalisée à l'étape suivante.
+
+- [Pull Request #29](https://github.com/alissersdv/vincitasks/pull/29)
+- [Workflow Rollback](https://github.com/alissersdv/vincitasks/actions/workflows/rollback.yml)
+
+---
+
+#### Étape 10 – Simuler un incident en production
+
+##### Scénario
+
+Un incident fictif affectant la version `1.1.0` est simulé. La décision est prise de revenir à la version stable `1.0.0`. Aucun incident réel ni serveur permanent n'est utilisé : le rollback est testé sur un runner GitHub Actions temporaire.
+
+##### Vérification de l'image précédente
+
+```bash
+docker buildx imagetools inspect ghcr.io/alissersdv/vincitasks:1.0.0
+```
+
+Résultats :
+
+| Indicateur | Valeur |
+|---|---|
+| Image | ghcr.io/alissersdv/vincitasks:1.0.0 |
+| Format | application/vnd.oci.image.index.v1+json |
+| Plateforme applicative | linux/amd64 |
+| Disponibilité | Confirmée |
+
+```text
+sha256:8d05066ca2f77b0fa5da61c128cfbc10c0968590dabf01bdac233b0d7bbee347
+```
+
+Le digest correspond à celui relevé lors de l'étape 4. Le manifeste `unknown/unknown` correspond à une attestation de construction et non à une plateforme d'exécution supplémentaire.
+
+##### Déclenchement et mesure
+
+L'heure de décision a été enregistrée sur le poste local :
+
+```bash
+date '+%Y-%m-%d %H:%M:%S %Z' | tee /tmp/vincitasks-rollback-debut.txt
+```
+
+Résultat :
+
+```text
+2026-12-01 15:01:32 CET
+```
+
+Le workflow a été déclenché depuis GitHub Actions avec la branche `main` et la version `1.0.0` (sans préfixe `v`). Après l'approbation du déploiement, l'image a été téléchargée et le smoke test exécuté.
+
+##### Résultat du rollback
+
+| Indicateur | Résultat |
+|---|---|
+| Environnement | production |
+| Version restaurée | 1.0.0 |
+| Image | ghcr.io/alissersdv/vincitasks:1.0.0 |
+| Déclencheur | alissersdv |
+| Commit du workflow | 2c451d3 |
+| Durée globale affichée | 1 min 43 s |
+| Durée du job | 10 s |
+| Date du résumé | 01/12/2026 14:03:02 UTC |
+| Statut | Success |
+
+![Résultat et résumé du rollback](captures/jour2/image-20.png)
+
+##### Vérification de l'heure de décision
+
+```bash
+cat /tmp/vincitasks-rollback-debut.txt
+```
+
+![Heure de décision du rollback](captures/jour2/image-21.png)
+
+##### Récupération de l'heure exacte de fin du smoke test
+
+```bash
+RUN_ID=$(gh run list --workflow rollback.yml --limit 1 --json databaseId --jq '.[0].databaseId')
+
+gh api "repos/alissersdv/vincitasks/actions/runs/$RUN_ID/jobs" \
+  --jq '.jobs[].steps[] | select(.name == "Smoke test après rollback")'
+```
+
+Résultat obtenu :
+
+```json
+{
+  "completed_at": "2026-12-01T14:03:02Z",
+  "conclusion": "success",
+  "name": "Smoke test après rollback",
+  "number": 6,
+  "started_at": "2026-12-01T14:03:00Z",
+  "status": "completed"
+}
+```
+
+##### Calcul du temps de restauration
+
+Les heures UTC de GitHub ont été converties en CET (UTC+1).
+
+| Événement | Heure CET |
+|---|---|
+| Décision du rollback | 15:01:32 |
+| Début du smoke test | 15:03:00 |
+| Fin du smoke test | 15:03:02 |
+
+
+
+Le temps de restauration mesuré est de **1 minute et 30 secondes**, en incluant l'attente de validation humaine dans l'intervalle observé. La durée globale affichée par GitHub est de 1 minute et 43 secondes. 
+
+##### Deux axes d'amélioration
+
+1. Mettre en place une procédure d'approbation d'urgence avec des approbateurs disponibles afin de réduire le délai de validation sans supprimer le contrôle humain.
+2. Précharger les images des versions stables sur les serveurs de production afin de réduire le temps de téléchargement lors d'un rollback sur une infrastructure réelle.
+
+##### Conclusion
+
+Le workflow de rollback a permis de déployer avec succès la version `1.0.0` et de vérifier sa disponibilité ainsi que sa version via le smoke test. La mesure obtenue constitue un temps de restauration observé dans le contexte du TP, et non une garantie de RTO sur une infrastructure réelle. Aucun test négatif distant avec une image inexistante n'a été documenté, même si le workflow prévoit son traitement.
+
+---
+
+### Conclusion du Jour 2
+
+Les dix étapes techniques obligatoires ont permis de mettre en place une chaîne de livraison continue complète : construction d'une image Docker optimisée, publication dans GHCR, versionnement, déploiement par digest en recette et production, approbation humaine, smoke tests, releases automatiques et simulation de rollback.
+
+La version `v1.1.0` a été publiée automatiquement. Le retour simulé à la version `1.0.0` a été validé avec un temps de restauration mesuré de 90 secondes. 
+
 ## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
