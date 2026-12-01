@@ -1509,6 +1509,18 @@ l'identification exacte de l'image lors des futurs
 déploiements.
 
 
+
+
+![Listes environnements](captures/jour2/image-10.png)
+![recette](captures/jour2/image-11.png)
+
+![production](captures/jour2/image-12.png)
+
+
+
+
+
+![scripts + tests](captures/jour2/image-13.png)
 ## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
