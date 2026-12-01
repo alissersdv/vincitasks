@@ -5,7 +5,12 @@ EXPECTED="$1"
 
 for i in $(seq 1 20); do
   if BODY=$(curl -fsS http://localhost:8000/health); then
-    echo "$BODY" | grep -q "\"version\":\"${EXPECTED}\"" && exit 0
+    if echo "$BODY" | grep -Fq "\"version\":\"${EXPECTED}\""; then
+      echo "Réponse de l’application : $BODY"
+      echo "Version attendue : ${EXPECTED}"
+      echo "Smoke test réussi"
+      exit 0
+    fi
     echo "Version inattendue : $BODY"; exit 1
   fi
   sleep 2
