@@ -153,7 +153,7 @@ jobs:
           format: table
 
       - name: Generation du SBOM CycloneDX
-        if: steps.trivy.outcome == 'success' || steps.trivy.outcome == 'failure'
+        if: always() && (steps.trivy.outcome == 'success' || steps.trivy.outcome == 'failure')
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
@@ -168,4 +168,5 @@ jobs:
         with:
           name: sbom-vincitasks
           path: sbom.cdx.json
+          if-no-files-found: error
           retention-days: 90
