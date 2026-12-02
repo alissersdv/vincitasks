@@ -3064,6 +3064,259 @@ Les contrôles locaux et CI observés ont réussi. La confirmation de la fusion 
 
 ---
 
+## TP 3B – Pipeline de sécurité
+
+
+
+### Étape 7 – Compléter security.yml
+
+#### Déclencheurs et permissions
+
+Le fichier `.github/workflows/security.yml` est complété avec quatre déclencheurs :
+
+```yaml
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+```
+
+L'analyse est déclenchée à chaque push sur `main`, à chaque PR vers `main`, chaque lundi à 6 h UTC et manuellement. Les permissions sont attribuées au niveau de chaque job selon le principe du moindre privilège.
+
+#### Organisation des jobs
+
+| Job | Outil | Configuration | Bloquant |
+|---|---|---|---|
+| `secrets` | Gitleaks | Analyse de l'historique Git | Oui |
+| `sast` | Semgrep | Règles Python et OWASP Top Ten, export SARIF | Non |
+| `bandit` | Bandit | Analyse Python, seuil Medium | Oui |
+| `sca` | pip-audit et Trivy FS | Audit Python ; Trivy HIGH/CRITICAL avec correctif disponible | Oui |
+| `image` | Trivy Image et SBOM | Construction, scan HIGH/CRITICAL avec correctif, SBOM CycloneDX | Oui |
+
+Les cinq jobs sont indépendants et peuvent s'exécuter en parallèle. Le job Semgrep dispose également de la permission `security-events: write` pour publier le rapport SARIF.
+
+#### Analyse statique du code (SAST)
+
+Semgrep est exécuté dans le conteneur `semgrep/semgrep` :
+
+```bash
+semgrep scan --config p/python --config p/owasp-top-ten \
+  --sarif --output semgrep.sarif
+```
+
+Le rapport est archivé pendant 90 jours et publié avec `github/codeql-action/upload-sarif@v3`. Le job reste non bloquant conformément au sujet (`continue-on-error: true`).
+
+L'analyse observée lors du run `46905233977` a exécuté 190 règles sur 28 fichiers et identifié 18 alertes. Le détail est présenté à l'étape 8.
+
+Bandit est exécuté avec la commande suivante :
+
+```bash
+bandit -r app wsgi.py --severity-level medium
+```
+
+L'analyse de 111 lignes de code identifie trois alertes Medium et retourne un code de sortie 1, ce qui entraîne l'échec du job.
+
+#### Analyse des dépendances (SCA)
+
+```bash
+pip-audit -r requirements.txt
+```
+
+Trivy est également configuré avec les paramètres suivants :
+
+```yaml
+scan-type: fs
+scan-ref: .
+severity: HIGH,CRITICAL
+ignore-unfixed: true
+exit-code: "1"
+format: table
+```
+
+La condition `if: success() || failure()` permet à Trivy filesystem de s'exécuter même lorsque pip-audit échoue. Le job SCA reste en échec si l'un des contrôles bloquants échoue.
+
+#### Analyse de l'image Docker et production du SBOM
+
+```bash
+docker build -t vincitasks:security .
+```
+
+L'image est analysée avec Trivy, avec les mêmes seuils que le scan filesystem. La génération du SBOM utilise le format CycloneDX et produit `sbom.cdx.json`. Le fichier est archivé sous le nom `sbom-vincitasks` avec une durée de conservation de 90 jours.
+
+
+
+La condition a été corrigée :
+
+```yaml
+- name: Generation du SBOM CycloneDX
+  if: always() && (steps.trivy.outcome == 'success' || steps.trivy.outcome == 'failure')
+  uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+  with:
+    scan-type: image
+    image-ref: vincitasks:security
+    format: cyclonedx
+    output: sbom.cdx.json
+    exit-code: "0"
+
+- name: Archivage du SBOM
+  if: always()
+  uses: actions/upload-artifact@v4
+  with:
+    name: sbom-vincitasks
+    path: sbom.cdx.json
+    if-no-files-found: error
+    retention-days: 90
+```
+
+Le code de sortie non nul de l'analyse de vulnérabilités n'est pas neutralisé. La génération du SBOM reste indépendante de ce résultat.
+
+La correction est publiée dans le commit `efffb33` (`fix(security): generation du SBOM apres echec du scan`). Le hook pre-commit Gitleaks réussit avant le commit.
+
+#### Validation des artefacts
+
+```bash
+gh api "repos/alissersdv/vincitasks/actions/runs/46906981662/artifacts" \
+  --jq '.artifacts[] | {name,size_in_bytes,expired}'
+```
+
+| Artefact | Taille (octets) | Expiré |
+|---|---:|---|
+| `sbom-vincitasks` | 13 000 | Non |
+| `semgrep-sarif` | 110 187 | Non |
+| `gitleaks-results.sarif` | 6 772 | Non |
+
+![artifact ](captures/jour3/image-11.png)
+
+
+### Étape 8 – Rendre les contrôles obligatoires
+
+#### Configuration de la protection de main
+
+Un Ruleset nommé `Security - Main` est créé et activé sur la branche par défaut `main`. La liste de bypass est vide.
+
+| Contrôle obligatoire | Origine |
+|---|---|
+| Lint (ruff) | CI existante |
+| Tests (Python 3.11) | CI existante |
+| Tests (Python 3.12) | CI existante |
+| Secrets (gitleaks) | Security |
+| Bandit | Security |
+| SCA (pip-audit et Trivy) | Security |
+| Image (Trivy et SBOM) | Security |
+
+Semgrep n'est pas ajouté aux checks obligatoires, conformément au sujet.
+
+#### Validation du blocage de la Pull Request
+
+```bash
+gh pr checks 48
+```
+
+La PR #48 présente six checks réussis et trois en échec. La dernière capture montre les durées suivantes pour les contrôles en échec : Bandit 10 s, SCA 29 s et Image 30 s. Les trois contrôles portent la mention `Required`. Les contrôles CI réussissent également.
+
+![PR 48](captures/jour3/image-10.png)
+
+![Required PR 48](captures/jour3/image-12.png)
+
+La fusion ne peut pas être effectuée tant que ces contrôles obligatoires échouent. Une conversation non résolue constitue également un blocage indépendant, visible sur la PR. Aucun contournement de la protection n'est effectué.
+
+#### Inventaire des problèmes détectés par Bandit
+
+| Outil | Règle | Fichier et ligne | Sévérité | Confiance | Problème |
+|---|---|---|---|---|---|
+| Bandit | B104 | `wsgi.py:6` | Medium | Medium | Écoute sur toutes les interfaces réseau |
+| Bandit | B608 | `app/routes.py:71` | Medium | Low | Construction d'une requête SQL par concaténation, risque d'injection |
+| Bandit | B506 | `app/routes.py:79` | Medium | High | Chargement YAML non sécurisé |
+
+Les trois alertes dépassent ou atteignent le seuil bloquant Medium. L'exposition réseau de B104 doit être appréciée selon le contexte d'exécution ; une alerte statique ne prouve pas à elle seule une exploitation.
+
+#### Inventaire des problèmes détectés par Semgrep
+
+L'inventaire ci-dessous correspond au rapport SARIF de 18 résultats extrait lors du run `46905233977`. Les niveaux individuels ne figurent pas dans l'extraction effectuée ; ils ne sont donc pas déduits arbitrairement.
+
+| Outil | Règle (nom court) | Fichier | Lignes | Sévérité extraite | Nombre |
+|---|---|---|---|---|---:|
+| Semgrep | `dependabot-missing-cooldown` | `.github/dependabot.yml` | 4, 9, 14 | Non précisée | 3 |
+| Semgrep | `github-actions-mutable-action-tag` | `.github/workflows/cd.yml` | 32, 35, 43, 52, 88, 122 | Non précisée | 6 |
+| Semgrep | `github-actions-mutable-action-tag` | `.github/workflows/ci.yml` | 66 | Non précisée | 1 |
+| Semgrep | `github-actions-mutable-action-tag` | `.github/workflows/rollback.yml` | 31 | Non précisée | 1 |
+| Semgrep | `github-actions-mutable-action-tag` | `.github/workflows/security.yml` | 31, 63, 70, 167 | Non précisée | 4 |
+| Semgrep | `tainted-sql-string` | `app/routes.py` | 71 | Non précisée | 1 |
+| Semgrep | `avoid-pyyaml-load` | `app/routes.py` | 79 | Non précisée | 1 |
+| Semgrep | `avoid_app_run_with_bad_host` | `wsgi.py` | 6 | Non précisée | 1 |
+| **Total** | | | | | **18** |
+
+Les 12 alertes concernant les tags mutables et les trois alertes concernant Dependabot portent sur la chaîne d'approvisionnement logicielle. Les trois alertes applicatives recoupent les emplacements signalés par Bandit.
+
+#### Inventaire des vulnérabilités pip-audit
+
+pip-audit signale 25 occurrences dans quatre paquets, dont 14 identifiants PYSEC distincts après déduplication. Les identifiants et versions correctives ci-dessous sont ceux des logs, et non une vérification indépendante des avis de sécurité. Le fichier audité est `requirements.txt` ; la sévérité individuelle n'est pas indiquée dans la sortie disponible.
+
+| Outil | Dépendance | Version | Identifiant | Version corrective indiquée | Sévérité | Occurrences |
+|---|---|---|---|---|---|---:|
+| pip-audit | flask | `3.0.3` | `PYSEC-2026-2151` | `3.1.3` | Non précisée | 2 |
+| pip-audit | werkzeug | `3.0.3` | `PYSEC-2026-2045` | `3.0.6` | Non précisée | 2 |
+| pip-audit | werkzeug | `3.0.3` | `PYSEC-2026-1860` | `3.0.6` | Non précisée | 1 |
+| pip-audit | werkzeug | `3.0.3` | `PYSEC-2026-2046` | `3.1.4` | Non précisée | 2 |
+| pip-audit | werkzeug | `3.0.3` | `PYSEC-2026-2044` | `3.1.5` | Non précisée | 2 |
+| pip-audit | werkzeug | `3.0.3` | `PYSEC-2026-2320` | `3.1.6` | Non précisée | 2 |
+| pip-audit | werkzeug | `3.0.3` | `PYSEC-2026-3417` | `3.0.6` | Non précisée | 1 |
+| pip-audit | werkzeug | `3.0.3` | `PYSEC-2026-4312` | `3.1.9` | Non précisée | 1 |
+| pip-audit | jinja2 | `3.1.4` | `PYSEC-2026-1475` | `3.1.5` | Non précisée | 2 |
+| pip-audit | jinja2 | `3.1.4` | `PYSEC-2026-1472` | `3.1.5` | Non précisée | 2 |
+| pip-audit | jinja2 | `3.1.4` | `PYSEC-2026-1471` | `3.1.6` | Non précisée | 2 |
+| pip-audit | requests | `2.31.0` | `PYSEC-2026-1873` | `2.32.0` | Non précisée | 2 |
+| pip-audit | requests | `2.31.0` | `PYSEC-2026-1872` | `2.32.4` | Non précisée | 2 |
+| pip-audit | requests | `2.31.0` | `PYSEC-2026-2275` | `2.33.0` | Non précisée | 2 |
+| **Total** | | | **14 identifiants distincts** | | | **25** |
+
+Le job SCA échoue en raison des alertes pip-audit. Trivy filesystem s'exécute néanmoins et retourne zéro vulnérabilité sur `requirements.txt` selon ses filtres HIGH/CRITICAL et `ignore-unfixed: true`. Cette différence ne démontre pas l'absence de vulnérabilités : les bases de données, les critères et les périmètres des outils peuvent différer.
+
+#### Inventaire des vulnérabilités Trivy Image
+
+| Outil | Composant | Identifiant | Sévérité | Version installée | Correctif indiqué |
+|---|---|---|---|---|---|
+| Trivy Image | `libzstd1` (Debian 13.8) | `CVE-2026-124851` | HIGH | `1.5.7+dfsg-1` | `1.5.7+dfsg-1+deb13u1` |
+
+L'analyse de l'image `vincitasks:security` signale un risque de divulgation d'informations dans Zstandard. Le scan retourne un code 1. Le résultat concerne un paquet du système de l'image, et non un fichier source Python.
+
+#### Consultation de GitHub Code scanning
+
+L'onglet Security → Code scanning affiche initialement zéro alerte pour `main` et indique que cette branche n'a pas encore été analysée. Le nouveau workflow n'étant pas fusionné, les résultats sont associés à la PR #48.
+
+```bash
+gh api 'repos/alissersdv/vincitasks/code-scanning/analyses?ref=refs/pull/48/merge' \
+  --jq '.[] | {tool: .tool.name, ref, results_count, error}'
+```
+
+| Outil | Référence | Nombre de résultats | Erreur |
+|---|---|---:|---|
+| Semgrep OSS | `refs/pull/48/merge` | 18 | Aucune |
+| Semgrep OSS | `refs/pull/48/merge` | 18 | Aucune |
+| Semgrep OSS | `refs/pull/48/merge` | 21 | Aucune |
+
+La publication SARIF est confirmée par les logs (`Successfully uploaded results`, `Analysis upload status is complete`) et par l'API GitHub. Ces trois enregistrements ne doivent pas être additionnés. Le détail de l'analyse de 21 résultats n'a pas été extrait ; le tableau Semgrep documente donc les 18 résultats effectivement inventoriés.
+
+Un avertissement de dépréciation de CodeQL Action v3 est présent. La publication a néanmoins réussi. Une migration vers v4 devra être étudiée ; aucune migration n'est affirmée ici.
+
+
+
+Les vulnérabilités sont volontairement conservées pour la partie C. La PR #48 n'est pas fusionnée et la protection de `main` reste active.
+
+- [Pull Request #48](https://github.com/alissersdv/vincitasks/pull/48)
+- [Pipeline Security – exécution finale](https://github.com/alissersdv/vincitasks/actions/runs/46906981662)
+- [Code scanning](https://github.com/alissersdv/vincitasks/security/code-scanning)
+- [Rulesets](https://github.com/alissersdv/vincitasks/settings/rules)
+
+---
 
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
