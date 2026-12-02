@@ -3317,6 +3317,129 @@ Les vulnérabilités sont volontairement conservées pour la partie C. La PR #48
 - [Rulesets](https://github.com/alissersdv/vincitasks/settings/rules)
 
 ---
+## TP 3C — Remédiation, non-régression et conformité
 
+### Étape 9 — Correction du code
 
+Branche : `fix/securite`, créée depuis `origin/feat/security-pipeline`. Pull Request : [#50](https://github.com/alissersdv/vincitasks/pull/50).
+
+La méthode RED → FIX → GREEN a été appliquée : création des tests dans `tests/test_security.py`, exécution sur le code vulnérable, correction, puis nouvelle exécution.
+
+| Faille | Test de non-régression | Résultat avant | Correction | Résultat après |
+|---|---|---|---|---|
+| B608 — Injection SQL (`app/routes.py:71`) | `test_sql_injection` | Une tâche confidentielle est retournée au lieu d'une liste vide | Requête SQL paramétrée avec `?` et passage séparé de la valeur de recherche | PASS |
+| B506 — Désérialisation YAML (`app/routes.py:79`) | `test_unsafe_yaml_rejected` | HTTP 201 au lieu de 400 | `yaml.safe_load`, interception de `yaml.YAMLError`, validation du type liste | PASS |
+| B104 — Configuration du serveur (`wsgi.py:6`) | `test_development_server_security` | Debug activé et écoute sur toutes les interfaces | Debug désactivé et écoute sur `127.0.0.1` | PASS |
+
+Le test YAML utilise un constructeur Python inoffensif (`builtins.str`) plutôt qu'une commande système : il vérifie que le chargeur refuse les balises Python non autorisées. Le test du serveur inspecte le code avec `ast`, sans démarrer le serveur. Gunicorn conserve son écoute sur toutes les interfaces à l'intérieur du conteneur, nécessaire à son accessibilité via le port publié ; ce n'est pas le serveur de développement Flask.
+
+**RED :** 3 tests en échec en 0,15 s.
+
+![Tests de sécurité avant correction](captures/jour3/image-13.png)
+
+**GREEN :** 11 tests réussis en 0,21 s (8 fonctionnels et 3 de sécurité). Ruff : aucune erreur. Bandit : aucune alerte Medium ou High, 118 lignes analysées, aucune ligne exclue avec `#nosec`.
+
+![Tests après correction](captures/jour3/image-14.png)
+
+### Étape 10 — Mise à jour des dépendances
+
+| Paquet | Version initiale | Version corrigée |
+|---|---|---|
+| Flask | 3.0.3 | 3.1.3 |
+| Werkzeug | 3.0.3 | 3.1.9 |
+| Jinja2 | 3.1.4 | 3.1.6 |
+| requests | 2.31.0 | 2.33.0 |
+| gunicorn | 22.0.0 | Inchangée |
+| PyYAML | 6.0.2 | Inchangée |
+
+Commandes de validation :
+
+```bash
+python -m pip install -r requirements.txt
+python -m pip check
+python -m pytest -q
+pip-audit -r requirements.txt
+```
+
+Résultats : `No broken requirements found`, `11 passed in 0.24s`, `No known vulnerabilities found`. Les résultats valent pour les dépendances auditées et les bases de vulnérabilités disponibles au moment de l'analyse.
+
+![Audit des dépendances après correction](captures/jour3/image-15.png)
+
+#### Mise à jour de l'image Docker
+
+La partie B avait signalé une vulnérabilité HIGH dans `libzstd1` (CVE-2026-124851 selon les logs de l'analyse). Le Dockerfile a été modifié dans le stage runtime, avant le passage à l'utilisateur non-root :
+
+```dockerfile
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/*
+```
+
+Le check Trivy Image réussit après cette modification : aucune vulnérabilité bloquante selon les seuils HIGH/CRITICAL et le filtre `ignore-unfixed: true`. La version exacte de `libzstd1` installée après correction n'a pas été relevée. L'image reste exécutée avec l'UID/GID 10001.
+
+### Étape 11 — Documenter une exception
+
+Le fichier `.trivyignore` contient uniquement un exemple commenté :
+
+```text
+# TP 3C - Exemple pedagogique de derogation PSSI R8
+# Identifiant : CVE-20XX-0000 (fictif)
+# Justification : absence de correctif applicable (simulation)
+# Valide par : RSSI fictif
+# Date de creation : 2026-12-02
+# Date d'expiration : 2027-01-01
+# Duree maximale : 30 jours
+#
+# Aucune exception active.
+# Aucune vulnerabilite n'est ignoree.
+```
+
+Il ne s'agit pas d'une dérogation réelle. Aucun identifiant actif n'est ajouté au fichier et aucun seuil de contrôle n'est abaissé. Une véritable exception nécessiterait une validation du RSSI, une justification, une date d'expiration et un suivi.
+
+### Validation du pipeline après remédiation
+
+Pipeline Security : [46916759404](https://github.com/alissersdv/vincitasks/actions/runs/46916759404). PR [#50](https://github.com/alissersdv/vincitasks/pull/50).
+
+| Contrôle | Durée | Résultat | Obligatoire |
+|---|---:|---|---|
+| Bandit | 9 s | Succès | Oui |
+| Image (Trivy et SBOM) | 52 s | Succès | Oui |
+| Lint (ruff) | 11 s | Succès | Oui |
+| SAST (Semgrep) | 41 s | Succès | Non |
+| SCA (pip-audit et Trivy) | 38 s | Succès | Oui |
+| Secrets (gitleaks) | 11 s | Succès | Oui |
+| Code scanning Semgrep OSS | 13 s | Succès | Non |
+| Tests Python 3.11 | 16 s | Succès | Oui |
+| Tests Python 3.12 | 22 s | Succès | Oui |
+
+Bilan : 9 contrôles réussis, aucun échec, aucune annulation. Les sept contrôles obligatoires passent sans contournement des protections.
+
+| Artefact | Taille (octets) | Statut |
+|---|---:|---|
+| `gitleaks-results.sarif` | 6 772 | Disponible, non expiré |
+| `semgrep-sarif` | 109 503 | Disponible, non expiré |
+| `sbom-vincitasks` | 13 152 | Disponible, non expiré |
+
+La consultation de l'API Code scanning pour `refs/pull/50/merge` confirme 15 résultats Semgrep OSS sans erreur de publication. L'analyse de référence de la partie B comptait 18 résultats (une autre analyse en comptait 21). La diminution de 18 à 15 est un indicateur, pas une preuve d'identité des alertes restantes. Les 15 alertes résiduelles nécessitent un inventaire détaillé ; les alertes précédemment observées concernaient notamment les tags mutables des actions et le cooldown de Dependabot. Semgrep est volontairement non bloquant dans le TP.
+
+### Étape 12 — Matrice de conformité PSSI
+
+Référentiel : annexe A du sujet, PSSI VinciTasks fictive version 2.1. La matrice distingue les contrôles réellement mis en place de la conformité complète des processus.
+
+| Règle | Contrôle automatisé / couverture | Où dans le pipeline | Preuve produite | Limite ou risque résiduel et proposition |
+|---|---|---|---|---|
+| R1 — Absence de secrets et révocation sous 24 h | Partielle : Gitleaks historique et pre-commit | `security.yml`, job `secrets` ; `.pre-commit-config.yaml` | SARIF Gitleaks, refus du faux jeton au commit | La détection ne garantit pas l'absence de tout secret. Une empreinte historique pédagogique est ignorée ; la révocation réelle n'est pas démontrée. Prévoir une procédure d'incident, une preuve de révocation et une vérification des journaux sous 24 h. |
+| R2 — Revue distincte et approbation production | Couverte par les mécanismes configurés, sous réserve de leur application à chaque livraison | Protection de `main`, environnement `production` dans CD | PR avec checks requis ; approbation de production configurée au jour 2 | La revue et l'approbation restent humaines. Vérifier la distinction des approbateurs et conserver les preuves pour chaque livraison. |
+| R3 — Aucune vulnérabilité HIGH/CRITICAL corrigible en production | Partielle : SCA et scan d'image bloquants | `security.yml`, jobs `sca` et `image` ; checks requis | pip-audit sans résultat, Trivy et PR #50 au vert | Le scan de PR ne garantit pas que le digest livré est celui analysé. Scanner le digest exact avant publication et promotion, avec une base à jour. |
+| R4 — Analyse statique à chaque modification, Medium+ bloquant | Partielle : Bandit bloquant à partir de Medium ; Semgrep non bloquant | `security.yml`, jobs `bandit` et `sast` | Bandit 0 alerte ; SARIF Semgrep, 15 résultats résiduels | Semgrep non bloquant et déclenchement limité aux push/PR vers main, plus planification et manuel. Ajouter un seuil de blocage adapté et élargir la couverture si nécessaire. |
+| R5 — Image minimale, maintenue, non-root et scannée avant publication | Partielle : image slim multi-stage, UID/GID 10001, scan Trivy | Dockerfile ; `security.yml`, job `image` | Dockerfile et scan réussi de la PR #50 | Le scan et le workflow CD sont indépendants ; l'ordre scan avant push du digest de livraison n'est pas garanti. Intégrer le scan bloquant au job de construction avant publication. |
+| R6 — SBOM pour chaque version livrée | Partielle : génération CycloneDX et archivage 90 jours | `security.yml`, job `image` | Artefact `sbom-vincitasks` de 13 152 octets | Le SBOM de la PR n'est pas nécessairement celui du digest publié ; les tags de release ne sont pas un déclencheur du workflow Security. Générer et associer un SBOM au digest exact de chaque release. |
+| R7 — Moindre privilège et gestion des secrets | Partielle : permissions globales vides, droits par job, secrets d'environnement | Workflows GitHub Actions, GitHub Secrets, `scripts/deploy.sh` | Configuration YAML, secret `SECRET_KEY` injecté en production | Des actions tierces restent référencées par tags mutables et les permissions des systèmes externes ne sont pas auditées. Épingler toutes les actions et contrôler régulièrement les droits et la rotation. |
+| R8 — Dérogations justifiées, validées, limitées à 30 jours | Partielle : modèle documenté ; aucune exception active | `.trivyignore`, scan Trivy | Exemple fictif commenté avec expiration au 01/01/2027 | Pas de vérification automatique de l'approbation RSSI ni de l'expiration. Ajouter un registre et un contrôle de date bloquant. |
+| R9 — Tests dynamiques de sécurité en recette avant production | Non couverte | Smoke test CD uniquement ; tests pytest en CI | Tests fonctionnels et tests de non-régression locaux/CI | Le smoke test et le client Flask ne constituent pas une analyse DAST en recette. Ajouter par exemple OWASP ZAP sur l'application de recette et bloquer la promotion en cas d'alerte qualifiée. |
+| R10 — Journaux et preuves conservés au moins 90 jours | Partielle : rétention SARIF Semgrep et SBOM configurée à 90 jours | `actions/upload-artifact` dans `security.yml` | Artefacts disponibles et `retention-days: 90` dans le YAML | La rétention de tous les journaux, de Gitleaks et des autres workflows n'est pas vérifiée. Contrôler les réglages de rétention du dépôt et prévoir un archivage central des preuves. |
+
+### Conclusion du jour 3
+
+Le pipeline applique une démarche shift left : détection des secrets, analyse statique, audit des dépendances et scan de l'image, avec des contrôles obligatoires avant intégration. La PR #48 démontre le blocage initial (trois checks en échec) et la PR #50 démontre la remédiation (neuf checks réussis). Les tests de non-régression passent après correction sans désactivation des protections ni exception active. Les écarts résiduels de conformité sont documentés dans la matrice ; la conformité PSSI intégrale n'est pas revendiquée. La fusion dans `main` reste soumise à la revue et aux protections en vigueur.
 ## Jour 4 – DAST, non-régression, performance du pipeline
