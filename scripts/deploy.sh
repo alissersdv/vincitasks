@@ -7,5 +7,5 @@ echo "Déploiement de ${IMAGE} sur ${ENV_NAME}"
 
 docker rm -f "vincitasks-${ENV_NAME}" >/dev/null 2>&1 || true
 
-docker run -d --name "vincitasks-${ENV_NAME}" \
+docker run -d -e SECRET_KEY --name "vincitasks-${ENV_NAME}" \
   -p 8000:8000 "${IMAGE}"
