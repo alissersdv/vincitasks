@@ -1,5 +1,5 @@
 # Stage 1 : Installation des dépendances
-FROM python:3.12-slim AS build
+FROM python:3.15-slim AS build
 
 WORKDIR /build
 
@@ -10,7 +10,7 @@ RUN pip install --no-cache-dir --prefix=/install \
 
 
 # Stage 2 : Image finale
-FROM python:3.12-slim AS runtime
+FROM python:3.15-slim AS runtime
 
 # Application des mises a jour de securite Debian
 RUN apt-get update \
