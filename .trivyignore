@@ -1,0 +1,10 @@
+# TP 3C - Exemple pedagogique de derogation PSSI R8
+# Identifiant : CVE-20XX-0000 (fictif)
+# Justification : absence de correctif applicable (simulation)
+# Valide par : RSSI fictif
+# Date de creation : 2026-12-02
+# Date d'expiration : 2027-01-01
+# Duree maximale : 30 jours
+#
+# Aucune exception active.
+# Aucune vulnerabilite n'est ignoree.

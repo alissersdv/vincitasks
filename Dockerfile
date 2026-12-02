@@ -12,6 +12,11 @@ RUN pip install --no-cache-dir --prefix=/install \
 # Stage 2 : Image finale
 FROM python:3.12-slim AS runtime
 
+# Application des mises a jour de securite Debian
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/*
+
 ARG APP_VERSION=dev
 
 ENV APP_VERSION=${APP_VERSION} \
