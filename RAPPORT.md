@@ -1746,6 +1746,8 @@ l'application soit disponible.
 
 Le code de retour 0 confirme la réussite du smoke test.
 
+![alt text](captures/jour2/smoke-test.png)
+
 ##### Test négatif du smoke test
 
 Un deuxième test a été réalisé volontairement
@@ -2534,5 +2536,534 @@ Les dix étapes techniques obligatoires ont permis de mettre en place une chaîn
 La version `v1.1.0` a été publiée automatiquement. Le retour simulé à la version `1.0.0` a été validé avec un temps de restauration mesuré de 90 secondes. 
 
 ## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)
+
+---
+
+## TP 3A – Chasse aux secrets et durcissement
+
+### Contexte et objectifs
+
+L'objectif de cette partie est de sécuriser le projet VinciTasks et ses pipelines CI/CD conformément aux règles de la PSSI fictive fournie dans l'annexe A du sujet. Les travaux portent sur la détection des secrets, leur externalisation, les contrôles automatisés, le principe du moindre privilège et la surveillance des dépendances.
+
+### Étape 1 – Inventaire des secrets
+
+#### Environnement et outils
+
+Les analyses ont été réalisées sous Linux avec Python 3.12.3, Bandit 1.9.4, pip-audit 2.10.1 et pre-commit 4.7.0. Gitleaks a été exécuté dans un conteneur Docker.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt -r requirements-dev.txt bandit pip-audit pre-commit
+```
+
+#### Analyse de l'historique Git avec Gitleaks
+
+```bash
+docker run --rm \
+  -v "$PWD:/repo:ro" \
+  zricethezav/gitleaks:latest \
+  git /repo -v --redact
+```
+
+L'option `--redact` masque les valeurs détectées.
+
+| Fichier et ligne | Règle Gitleaks | Classification | Justification |
+|---|---|---|---|
+| `app/config.py:10` | `generic-api-key` | Secret potentiel, vraisemblablement pédagogique | Clé d'accès codée en dur et entropie élevée (5,131556). Son caractère opérationnel ne peut pas être déterminé par le scan seul. |
+
+| Indicateur | Résultat |
+|---|---|
+| Commits analysés | 35 |
+| Volume analysé | 12,63 Mo |
+| Durée du scan | 1,38 s |
+| Secrets détectés | 1 |
+| Commit concerné | `945a07d146ee9a13b243b696171f828fe6415a59` |
+
+![scan GitLeaks ](captures/jour3/image-1.png)
+
+#### Analyse statique avec Bandit
+
+```bash
+bandit -r app wsgi.py
+bandit -r app wsgi.py -t B105
+```
+
+L'analyse ciblée sur la règle B105 a donné les résultats suivants :
+
+| Fichier et ligne | Variable | Règle | Sévérité | Confiance |
+|---|---|---|---|---|
+| `app/config.py:8` | `SECRET_KEY` | B105 | Low | Medium |
+| `app/config.py:10` | `STORAGE_SECRET_ACCESS_KEY` | B105 | Low | Medium |
+
+Bandit a analysé 111 lignes de code et identifié deux alertes B105. Aucune alerte de sévérité Medium ou High n'a été remontée par cette analyse ciblée.
+
+![scan Bandit ](captures/jour3/image-2.png)
+
+#### Comparaison des outils
+
+| Variable | Gitleaks | Bandit B105 |
+|---|---|---|
+| `SECRET_KEY` | Non détectée | Détectée |
+| `STORAGE_ACCESS_KEY_ID` | Non détectée | Non détectée |
+| `STORAGE_SECRET_ACCESS_KEY` | Détectée | Détectée |
+
+Gitleaks recherche des motifs caractéristiques de secrets et des chaînes suspectes, notamment dans l'historique Git. Bandit analyse statiquement le code Python et détecte notamment des affectations de chaînes à des variables dont le nom évoque un secret. Les deux outils sont donc complémentaires. Une absence d'alerte ne garantit pas l'absence de secrets.
+
+### Étape 2 – Procédure de remédiation
+
+Si les secrets détectés étaient réels, la procédure suivante serait appliquée avant toute modification du code :
+
+1. Révoquer immédiatement les secrets compromis et engager leur rotation.
+2. Prévenir le RSSI, les responsables techniques et les propriétaires des services concernés.
+3. Identifier les systèmes, comptes et applications utilisant ces secrets, ainsi que le périmètre des droits associés.
+4. Générer de nouveaux secrets avec des droits minimaux et les stocker dans un gestionnaire de secrets sécurisé.
+5. Mettre à jour les services autorisés et vérifier leur fonctionnement.
+6. Examiner et préserver les journaux d'accès depuis la première exposition : connexions, adresses IP inhabituelles, appels API, opérations de stockage et éventuelles modifications non autorisées. Comparer les activités observées avec les usages légitimes et signaler les anomalies au RSSI.
+7. Supprimer les valeurs codées en dur et externaliser les secrets.
+8. Évaluer avec le RSSI la nécessité de réécrire l'historique Git.
+9. Relancer les analyses et vérifier que les anciens identifiants sont inutilisables.
+10. Documenter l'incident, les mesures correctives et les conclusions de l'investigation.
+
+Conformément à la règle R1 de la PSSI, tout secret réel exposé doit être révoqué sous 24 heures.
+
+#### Réécriture de l'historique Git
+
+Une réécriture de l'historique peut supprimer les occurrences historiques des secrets des références Git traitées, notamment à l'aide de `git filter-repo`. Elle présente cependant des risques : modification des identifiants de commits, coordination des collaborateurs, perturbation des branches, tags et Pull Requests, et nécessité de traiter les copies et références restantes.
+
+### Étape 3 – Externaliser les secrets
+
+#### Modification de la configuration Python
+
+Les trois valeurs codées en dur ont été remplacées par des variables d'environnement dans `app/config.py` :
+
+```python
+import os
+
+SECRET_KEY = os.environ.get("SECRET_KEY", "")
+STORAGE_ACCESS_KEY_ID = os.environ.get("STORAGE_ACCESS_KEY_ID", "")
+STORAGE_SECRET_ACCESS_KEY = os.environ.get("STORAGE_SECRET_ACCESS_KEY", "")
+```
+
+Les valeurs sensibles ne figurent ainsi plus directement dans la configuration actuelle. 
+
+#### Création du secret GitHub
+
+Le secret `SECRET_KEY` est configuré dans l'environnement `production` via :
+
+`Settings > Environments > production > Environment secrets`.
+
+La génération d'une clé aléatoire peut être réalisée avec :
+
+```bash
+openssl rand -hex 32
+```
+
+La valeur du secret ne doit pas figurer dans le rapport ni dans les journaux du pipeline.
+
+![secret KEY Github](captures/jour3/image-5.png)
+
+#### Transmission du secret au conteneur
+
+Le script `scripts/deploy.sh` a été modifié pour transmettre la variable d'environnement au conteneur :
+
+```bash
+docker run -d -e SECRET_KEY --name "vincitasks-${ENV_NAME}" \
+  -p 8000:8000 "${IMAGE}"
+```
+
+Le secret est fourni à l'étape de déploiement en production dans `.github/workflows/cd.yml` :
+
+```yaml
+- name: Déploiement en production
+  env:
+    IMAGE: ${{ needs.image.outputs.image }}
+    SECRET_KEY: ${{ secrets.SECRET_KEY }}
+  run: bash scripts/deploy.sh production "$IMAGE"
+```
+
+Le workflow `.github/workflows/rollback.yml` a également été adapté :
+
+```yaml
+- name: Rollback en production
+  env:
+    IMAGE: ${{ steps.reference.outputs.image }}
+    SECRET_KEY: ${{ secrets.SECRET_KEY }}
+  run: bash scripts/deploy.sh production "$IMAGE"
+```
+
+Le secret est associé à l'environnement de production et n'est pas injecté dans l'image Docker lors de sa construction. Sa transmission a été configurée ; son utilisation effective lors d'un nouveau déploiement n'est pas démontrée par les résultats CI présentés ici.
+
+#### Validation après correction
+
+```bash
+pytest -q
+bandit -r app wsgi.py -t B105
+bash -n scripts/deploy.sh
+```
+
+| Contrôle | Résultat |
+|---|---|
+| Tests pytest | 8 réussis sur 8 |
+| Durée des tests | 0,18 s |
+| Alertes Bandit B105 avant correction | 2 |
+| Alertes Bandit B105 après correction | 0 |
+| Syntaxe Bash du script de déploiement | Aucune erreur affichée |
+
+![bandit 0](captures/jour3/image-4.png)
+
+![Validation des tests après correction ](captures/jour3/image-6.png)
+
+Les tests ne montrent aucune régression détectée et Bandit ne relève plus d'alerte B105 dans le code analysé.
+
+### Étape 4 – Gitleaks en CI et en pre-commit
+
+#### Intégration de Gitleaks dans GitHub Actions
+
+Le workflow `.github/workflows/security.yml` a été créé pour déclencher un contrôle lors des Pull Requests et des push sur `main`. La configuration présentée ci-dessous intègre également le durcissement effectué à l'étape 5 :
+
+```yaml
+name: Security
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions: {}
+
+jobs:
+  secrets:
+    name: Secrets (gitleaks)
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      pull-requests: read
+
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: false
+```
+
+Le paramètre `fetch-depth: 0` récupère l'historique complet. Le périmètre effectivement analysé dépend du mode d'exécution de Gitleaks.
+
+#### Détection du secret dans l'historique
+
+Après suppression des valeurs du code source, une nouvelle analyse locale de l'historique a encore détecté le même secret : 35 commits analysés, 12,63 Mo, 1,16 seconde et une fuite détectée.
+
+
+#### Configuration de .gitleaksignore
+
+Une exception ciblée a été créée pour l'occurrence identifiée dans le cadre pédagogique :
+
+```text
+# 2026-12-02 - Secret pédagogique confirmé non opérationnel
+945a07d146ee9a13b243b696171f828fe6415a59:app/config.py:generic-api-key:10
+```
+
+Le commentaire ci-dessus correspond à celui enregistré dans le fichier. Il ne constitue pas à lui seul une preuve de révocation ou de non-validité du secret auprès d'un fournisseur. L'exception n'efface pas l'occurrence historique et ne doit être utilisée pour un secret réel qu'après remédiation et validation appropriées.
+
+![Empreinte du secret ignoré](captures/jour3/image-7.png)
+
+Une nouvelle analyse a ensuite été exécutée :
+
+```bash
+docker run --rm \
+  -v "$PWD:/repo:ro" \
+  zricethezav/gitleaks:latest \
+  git /repo -v --redact
+```
+
+| Indicateur | Résultat |
+|---|---|
+| Commits analysés | 35 |
+| Durée | 1,14 s |
+| Résultat | No leaks found |
+
+![scan gitleaks no leak](captures/jour3/image-3.png)
+
+Aucune fuite non ignorée n'a été détectée avec cette configuration.
+
+#### Installation et configuration de pre-commit
+
+Le fichier `.pre-commit-config.yaml` a été créé :
+
+```yaml
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.24.2
+    hooks:
+      - id: gitleaks
+```
+
+Installation du hook local :
+
+```bash
+pre-commit install
+pre-commit install-hooks
+```
+
+Le hook exécute Gitleaks avant la création d'un commit afin d'empêcher l'introduction accidentelle de secrets.
+
+#### Simulation d'un commit contenant un faux secret
+
+Un faux jeton GitHub, constitué du préfixe `ghp_` suivi de 36 caractères aléatoires, a été généré dans un fichier de test temporaire :
+
+```bash
+printf 'TOKEN="ghp_%s"\n' "$(openssl rand -hex 18)" > test-secret.txt
+git add test-secret.txt
+git commit -m "test: detection de secret fictif"
+```
+
+Résultat observé :
+
+```text
+Detect hardcoded secrets................................Failed
+- hook id: gitleaks
+- exit code: 1
+RuleID: github-pat
+File: test-secret.txt
+Line: 1
+```
+
+| Contrôle | Résultat |
+|---|---|
+| Déclenchement du hook | Réussi |
+| Règle de détection | `github-pat` |
+| Fuites détectées | 1 |
+| Code de retour | 1 |
+| Commit | Refusé, comme attendu |
+
+![Blocage commit gitleaks](captures/jour3/image-9.png)
+
+Le fichier de test a ensuite été retiré de l'index et supprimé :
+
+```bash
+git restore --staged test-secret.txt
+rm test-secret.txt
+```
+
+#### Validation du workflow Security
+
+Le workflow Security #16 a été exécuté lors de la Pull Request #46.
+
+| Indicateur | Résultat |
+|---|---|
+| Branche | `feat/securite-jour3` |
+| Pull Request | #46 |
+| Workflow | Security #16 |
+| Durée totale | 13 s |
+| Job Secrets (gitleaks) | 11 s |
+| Artefacts | 1 |
+| Résultat | No leaks detected |
+| Statut | Success |
+
+![Worflow secruity non leaks detected](captures/jour3/image-8.png)
+
+Le contrôle automatisé de Gitleaks est opérationnel. L'analyse locale et l'analyse CI sont complémentaires : le hook protège le poste équipé, tandis que le workflow effectue un contrôle centralisé sur GitHub.
+
+#### Secret scanning et Push protection
+
+Le sujet demande d'activer les fonctionnalités de détection et de protection contre les push contenant des secrets lorsqu'elles sont disponibles dans `Settings > Code security`.
+
+Leur disponibilité et leur activation effective ne sont pas confirmées par les éléments disponibles. Elles restent donc à vérifier dans les paramètres du dépôt. Le succès de Gitleaks ne prouve pas l'activation des protections natives de GitHub.
+
+### Étape 5 – Durcir les workflows
+
+#### Principe du moindre privilège
+
+Les quatre workflows `ci.yml`, `cd.yml`, `rollback.yml` et `security.yml` ont été traités pour limiter les autorisations du `GITHUB_TOKEN`.
+
+La configuration globale demandée est :
+
+```yaml
+permissions: {}
+```
+
+Les droits nécessaires sont ensuite attribués au niveau des jobs. Les permissions prévues et configurées lors du durcissement sont les suivantes :
+
+| Workflow | Job | Permissions |
+|---|---|---|
+| CI | Lint et tests | `contents: read` |
+| CD | image | `contents: read`, `packages: write` |
+| CD | deploy-recette | `contents: read`, `packages: read` |
+| CD | deploy-production | `contents: read`, `packages: read` |
+| CD | release | `contents: write` |
+| Rollback | rollback | `contents: read`, `packages: read` |
+| Security | secrets | `contents: read`, `pull-requests: read` |
+
+Le droit d'écriture sur les packages est réservé au job publiant l'image Docker. Le droit d'écriture sur le contenu est réservé au job de création de release.
+
+Les commandes suivantes permettent de contrôler la configuration finale :
+
+```bash
+grep -n '^permissions:' .github/workflows/*.yml
+grep -n -A 3 'permissions:' .github/workflows/*.yml
+```
+
+Le détail de la sortie du dernier contrôle global n'a pas été conservé parmi les résultats communiqués ; la réussite de la CI confirme le fonctionnement des jobs CI, mais ne suffit pas à elle seule à attester toutes les permissions finales.
+
+#### Désactivation de la persistance des identifiants
+
+Les étapes utilisant `actions/checkout` ont été configurées avec :
+
+```yaml
+with:
+  persist-credentials: false
+```
+
+Cette configuration empêche l'action Checkout de conserver ses identifiants d'authentification Git pour les commandes suivantes. Aucun des jobs concernés n'a besoin d'effectuer un `git push`. La création de release utilise explicitement `GH_TOKEN`.
+
+Vérification :
+
+```bash
+grep -n 'persist-credentials' .github/workflows/*.yml
+```
+
+La sortie observée montre huit occurrences réparties entre CI (2), CD (4), Rollback (1) et Security (1).
+
+#### Épinglage des actions GitHub par SHA
+
+Les SHA complets des versions utilisées ont été récupérés depuis les dépôts officiels :
+
+```bash
+gh api repos/actions/checkout/commits/v4.2.2 --jq '.sha'
+gh api repos/actions/setup-python/commits/v5.6.0 --jq '.sha'
+```
+
+| Action | Version | SHA complet |
+|---|---|---|
+| `actions/checkout` | v4.2.2 | `11bd71901bbe5b1630ceea73d27597364c9af683` |
+| `actions/setup-python` | v5.6.0 | `a26af69be951a213d495a4c3e4e4022e16d87065` |
+
+Exemple de configuration :
+
+```yaml
+- uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+  with:
+    persist-credentials: false
+- uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+```
+
+L'épinglage par SHA fixe la révision exécutée et réduit le risque lié à la modification d'un tag. Les commentaires permettent de conserver la lisibilité des versions. Les deux actions explicitement demandées par le sujet ont été épinglées ; les autres actions n'ont pas toutes été épinglées dans cette partie.
+
+#### Vérification des risques d'injection
+
+```bash
+grep -n 'github\.event' .github/workflows/*.yml
+```
+
+Le contrôle réalisé sur les workflows n'a remonté aucune expression `github.event` dans la sortie communiquée. Le risque visé est l'interpolation directe de données potentiellement contrôlées par un utilisateur dans une commande Shell. Lorsque de telles données sont nécessaires, elles doivent être transmises via une variable d'environnement et manipulées avec les précautions adaptées.
+
+#### Validation de la syntaxe et des tests
+
+Les quatre workflows, `.github/dependabot.yml` et `.pre-commit-config.yaml` ont été analysés avec PyYAML sans erreur de syntaxe signalée. Cette vérification ne remplace pas la validation du schéma GitHub Actions.
+
+Les huit tests locaux sont également passés en 0,18 seconde.
+
+#### Validation de la CI
+
+| Indicateur | Résultat |
+|---|---|
+| Pull Request | #46 |
+| Branche | `feat/securite-jour3` |
+| Pipeline | CI #66 |
+| Durée totale | 25 s |
+| Lint (ruff) | Success – 9 s |
+| Tests Python 3.11 | Success – 10 s |
+| Tests Python 3.12 | Success – 11 s |
+| Artefacts | 2 |
+| Statut global | Success |
+
+La CI et le workflow Security de la Pull Request #46 ont réussi. Aucune régression n'a été détectée par les contrôles exécutés.
+
+### Étape 6 – Dependabot
+
+#### Configuration de la surveillance des dépendances
+
+Le fichier `.github/dependabot.yml` a été créé pour surveiller trois écosystèmes à une fréquence hebdomadaire :
+
+```yaml
+version: 2
+
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+```
+
+| Écosystème | Périmètre |
+|---|---|
+| pip | Dépendances Python |
+| github-actions | Actions utilisées par les workflows |
+| docker | Images de base du Dockerfile |
+
+#### Observation des Pull Requests
+
+```bash
+gh pr list --author "app/dependabot" --state open
+```
+
+Dependabot a généré 13 Pull Requests ouvertes, numérotées de #33 à #45 lors de l'observation.
+
+| Écosystème | Pull Requests | Nombre |
+|---|---|---:|
+| Python (pip) | #41 à #45 | 5 |
+| GitHub Actions | #33, #34, #36 à #40 | 7 |
+| Docker | #35 | 1 |
+| **Total** | | **13** |
+
+Les titres complets n'étant pas présents dans la sortie communiquée, ils ne sont pas reproduits. Les PR sont laissées ouvertes à ce stade, conformément au sujet, pour une analyse ultérieure avant toute fusion.
+
+Dependabot automatise la proposition de mises à jour. Il ne garantit pas à lui seul l'absence de vulnérabilités ni la compatibilité des nouvelles versions ; les contrôles et la revue restent nécessaires.
+
+### Bilan du TP 3A
+
+| Contrôle | Résultat observé |
+|---|---|
+| Gitleaks initial | 1 secret potentiel |
+| Bandit B105 initial | 2 alertes |
+| Externalisation | 3 valeurs retirées du code actuel |
+| Bandit B105 après correction | 0 alerte |
+| Pytest | 8/8 réussis |
+| Gitleaks après exception ciblée | 0 fuite non ignorée |
+| Pre-commit | Commit de test refusé, code 1 |
+| Security #16 | Success, 13 s |
+| CI #66 | Success, 25 s |
+| Dependabot | 13 PR ouvertes lors de l'observation |
+
+Les travaux contribuent notamment aux règles R1 (gestion des secrets), R7 (moindre privilège) et R4 (automatisation de contrôles), sans démontrer à eux seuls une conformité intégrale à l'ensemble de la PSSI. La procédure de revue et d'approbation mise en place au Jour 2 contribue à R2. La surveillance des mises à jour participe à la démarche de réduction des vulnérabilités prévue par R3.
+
+Les contrôles locaux et CI observés ont réussi. La confirmation de la fusion de la PR #46, la vérification finale des permissions de tous les jobs, l'activation de Secret scanning et Push protection si disponibles, ainsi que la validation d'un déploiement avec la nouvelle configuration du secret restent à documenter si elles n'ont pas déjà été réalisées.
+
+- [Pull Request #46](https://github.com/alissersdv/vincitasks/pull/46)
+- [Workflow Security](https://github.com/alissersdv/vincitasks/actions/workflows/security.yml)
+- [Workflow CI](https://github.com/alissersdv/vincitasks/actions/workflows/ci.yml)
+
+---
+
+
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
