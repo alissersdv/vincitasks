@@ -13,10 +13,15 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   secrets:
     name: Secrets (gitleaks)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     permissions:
       contents: read
@@ -36,6 +41,7 @@ jobs:
   sast:
     name: SAST (Semgrep)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     continue-on-error: true
 
     container:
@@ -74,6 +80,7 @@ jobs:
   bandit:
     name: Bandit
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     permissions:
       contents: read
@@ -96,6 +103,7 @@ jobs:
   sca:
     name: SCA (pip-audit et Trivy)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     permissions:
       contents: read
@@ -129,6 +137,7 @@ jobs:
   image:
     name: Image (Trivy et SBOM)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     permissions:
       contents: read
@@ -138,8 +147,18 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Configuration de Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
       - name: Construction de l'image
-        run: docker build -t vincitasks:security .
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: vincitasks:security
+          cache-from: type=gha,scope=security
+          cache-to: type=gha,mode=max,scope=security
 
       - name: Analyse Trivy de l'image
         id: trivy

@@ -1,0 +1,5 @@
+10021	FAIL	X-Content-Type-Options obligatoire
+10038	FAIL	Content-Security-Policy obligatoire
+10063	WARN	Permissions-Policy
+90004	WARN	Cross-Origin-Resource-Policy
+10049	IGNORE	Alerte informative - recette simulee
