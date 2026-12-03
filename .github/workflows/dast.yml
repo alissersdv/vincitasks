@@ -27,6 +27,16 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
 
+      - name: Verification des prerequis DAST
+        run: |
+          echo "Commit analyse : $(git rev-parse HEAD)"
+
+          if [ ! -f zap-rules.tsv ]; then
+            echo "::error::Configuration ZAP absente du commit analyse."
+            echo "::error::Version incompatible avec les prerequis DAST."
+            exit 1
+          fi
+
       - name: Construction de l'image
         run: docker build -t vincitasks:dast .
 
@@ -56,6 +66,7 @@ jobs:
             -d '{"title":"Test DAST OWASP ZAP"}'
 
       - name: Scan OWASP ZAP
+        id: zap
         run: |
           mkdir -p zap-reports
           cp zap-rules.tsv zap-reports/
@@ -72,7 +83,7 @@ jobs:
             -I
 
       - name: Archivage des rapports ZAP
-        if: always()
+        if: always() && (steps.zap.outcome == 'success' || steps.zap.outcome == 'failure')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rapports-dast

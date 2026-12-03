@@ -3443,3 +3443,263 @@ Référentiel : annexe A du sujet, PSSI VinciTasks fictive version 2.1. La matri
 
 Le pipeline applique une démarche shift left : détection des secrets, analyse statique, audit des dépendances et scan de l'image, avec des contrôles obligatoires avant intégration. La PR #48 démontre le blocage initial (trois checks en échec) et la PR #50 démontre la remédiation (neuf checks réussis). Les tests de non-régression passent après correction sans désactivation des protections ni exception active. Les écarts résiduels de conformité sont documentés dans la matrice ; la conformité PSSI intégrale n'est pas revendiquée. La fusion dans `main` reste soumise à la revue et aux protections en vigueur.
 ## Jour 4 – DAST, non-régression, performance du pipeline
+
+
+La branche `feat/dast-jour4` a été créée depuis `main` au commit `0fd0322`. Les ressources du professeur (`zap-rules.tsv`, `tests/test_iast.py`, `scripts/dora.py`) ont été extraites de `Ressources_TP4.zip`. Les tabulations du TSV ont été vérifiées avec `cat -T`.
+
+### Étape 1 – DAST avec OWASP ZAP
+
+Le DAST (Dynamic Application Security Testing) analyse une application en fonctionnement, contrairement au SAST qui analyse le code source. Le scan baseline ZAP repose principalement sur l'exploration et l'analyse passive des réponses HTTP ; il ne constitue pas un audit exhaustif de l'API.
+
+#### Mise en place
+
+Le workflow `.github/workflows/dast.yml` est déclenché par `workflow_run` après la réussite du CD sur `main`, ou manuellement par `workflow_dispatch`. Il récupère le SHA du CD déclencheur (ou le SHA du lancement manuel), construit l'image Docker, démarre VinciTasks sur `127.0.0.1:8000`, vérifie `/health`, crée une tâche de test puis analyse `/tasks`.
+
+```bash
+docker run --rm --network host \
+  -v "$PWD/zap-reports:/zap/wrk:rw" \
+  ghcr.io/zaproxy/zaproxy:stable \
+  zap-baseline.py -t http://localhost:8000/tasks \
+  -c zap-rules.tsv -r zap-rapport.html -J zap-rapport.json -I
+```
+
+Les rapports sont isolés dans un répertoire dédié, archivés avec `actions/upload-artifact` épinglée par SHA et conservés 90 jours. Les permissions du workflow sont minimales, et le conteneur applicatif est nettoyé en fin de job. L'option `-I` rend les avertissements non bloquants, sans neutraliser les règles `FAIL`.
+
+#### Premier scan local (avant correction)
+
+ZAP 2.17.1 a retourné un code de sortie 1 : 63 règles PASS, 1 FAIL, 3 WARN et 1 IGNORE. Le rapport recense cinq types d'alertes : aucune de niveau High, une Medium, trois Low et une Informational.
+
+![Premier scan ZAP : règle bloquante et code de retour 1](captures/jour4/image.png)
+
+![Rapport HTML ZAP avant correction](captures/jour4/image-1.png)
+
+#### Analyse et politique de traitement des alertes
+
+| ID | Alerte initiale | Risque | Décision initiale | Décision retenue | Justification |
+|---|---|---|---|---|---|
+| 10021 | X-Content-Type-Options absent | Low | FAIL | FAIL | Empêcher le MIME-sniffing ; contrôle obligatoire de durcissement. |
+| 10038 | CSP absente | Medium | WARN | FAIL | Renforcer la protection côté navigateur ; politique plus restrictive que le fichier initial. |
+| 10063 | Permissions-Policy absente | Low | WARN (par défaut) | WARN | L'API n'utilise pas les fonctions caméra, microphone ou géolocalisation ; correction préventive. |
+| 90004 | Cross-Origin-Resource-Policy absente | Low | WARN (par défaut) | WARN | Améliorer l'isolation des ressources ; vérifier les besoins inter-origines avant un usage réel. |
+| 10049 | Contenu susceptible d'être mis en cache | Informational | IGNORE | IGNORE | Alerte informative dans la recette simulée ; ajout de `no-store` pour réduire le risque de conservation de données. |
+
+Ces choix contribuent à R9 : le contrôle dynamique détecte les écarts et distingue les anomalies bloquantes des avertissements. La sévérité ZAP et la décision de blocage sont deux notions différentes. IGNORE ne constitue pas une dérogation RSSI pour une vulnérabilité critique.
+
+#### Validation sur GitHub Actions
+
+La PR [#53](https://github.com/alissersdv/vincitasks/pull/53) a été fusionnée au commit `23f07cd`. Les exécutions suivantes ont été observées :
+
+| Exécution | Déclencheur | Conclusion |
+|---|---|---|
+| [47089904546](https://github.com/alissersdv/vincitasks/actions/runs/47089904546) | Automatique après CD | Succès |
+| [47090110034](https://github.com/alissersdv/vincitasks/actions/runs/47090110034) | Automatique après CD historique | Échec de configuration (voir étape 6) |
+| [47090145659](https://github.com/alissersdv/vincitasks/actions/runs/47090145659) | Manuel | Succès |
+
+![Exécutions automatiques et manuelles du DAST](captures/jour4/image-11.png)
+
+L'artefact `rapports-dast` a été retrouvé, non expiré, avec une taille de 16 313 octets. Son téléchargement a confirmé la présence de `zap-rapport.html` (31 Kio) et `zap-rapport.json` (6,8 Kio).
+
+![Artefacts DAST archivés](captures/jour4/image-10.png)
+
+**Limite PSSI :** le workflow demandé s'exécute après le CD complet et reconstruit l'application depuis le commit concerné. Il ne garantit ni un contrôle du digest exact publié ni un blocage avant production. R9 reste partiellement couverte.
+
+### Étape 2 – Correction et tests de non-régression
+
+La fonction `create_app()` de `app/__init__.py` a été complétée par un traitement Flask `@app.after_request` pour appliquer les en-têtes à toutes les réponses, y compris les erreurs HTTP.
+
+```python
+@app.after_request
+def add_security_headers(response):
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Content-Security-Policy"] = "default-src 'none'"
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+    response.headers["Permissions-Policy"] = (
+        "camera=(), microphone=(), geolocation=()"
+    )
+    return response
+```
+
+Les trois en-têtes obligatoires sont complétés par deux en-têtes de défense en profondeur. Le fichier `tests/test_en_tetes.py` vérifie les cinq valeurs sur `/health`, `/tasks`, `/tasks/search` et `/inexistant` (404).
+
+La démarche RED → FIX → GREEN a donné les résultats suivants :
+
+| Contrôle | Avant | Après |
+|---|---:|---:|
+| Tests des en-têtes | 4 failed (0,19 s) | 4 passed (0,09 s) |
+| ZAP FAIL | 1 | 0 |
+| ZAP WARN | 3 | 1 |
+| ZAP IGNORE | 1 | 1 |
+| ZAP PASS | 63 | 66 |
+| Code de sortie ZAP | 1 | 0 |
+
+![Quatre tests de non-régression réussis](captures/jour4/image-2.png)
+
+Après reconstruction du conteneur, `curl -i http://localhost:8000/tasks` a confirmé les cinq en-têtes et un statut HTTP 200. Ruff et Bandit ont également réussi.
+
+![Second scan ZAP : aucune règle bloquante et code de sortie 0](captures/jour4/image-3.png)
+
+Un avertissement résiduel `10055` (CSP: Failure to Define Directive with No Fallback) subsiste sur des réponses 404 : certaines directives CSP ne disposent pas de repli sur `default-src`. Il est conservé en WARN par défaut, à traiter dans une prochaine itération (notamment `frame-ancestors`, `form-action` et `base-uri`, selon les besoins). La règle 10049 signale désormais un contenu non stockable. L'avertissement du spider sur `/` en 404 est cohérent avec l'absence de page d'accueil de l'API ; il limite néanmoins la couverture de l'exploration.
+
+### Étape 3 – IAST pédagogique
+
+#### Fonctionnement de la sonde (cinq lignes maximum)
+
+`SondeConnexion` enveloppe la connexion SQLite et intercepte les appels à `execute()`.
+Le test remplace `routes.get_db` avec `monkeypatch` pour instrumenter le puits SQL.
+Les entrées utilisateur contiennent le marqueur `ZZTAINTZZ`, suivi jusqu'à la requête exécutée.
+Si le marqueur apparaît dans le texte SQL, une alerte est ajoutée ; dans les paramètres liés, il reste une donnée.
+Le test échoue si la liste des alertes n'est pas vide.
+
+#### Démonstration avant et après correction
+
+Un worktree temporaire sur le commit `efffb33` (avant remédiation du jour 3) permet de lancer le test sans modifier la branche de travail actuelle.
+
+```bash
+git worktree add --detach /tmp/vincitasks-iast-avant efffb33
+cp tests/test_iast.py /tmp/vincitasks-iast-avant/tests/
+(cd /tmp/vincitasks-iast-avant && python -m pytest tests/test_iast.py -v)
+```
+
+| Parcours | Ancien code | Code corrigé |
+|---|---|---|
+| POST `/tasks` | PASS | PASS |
+| GET `/tasks/search` | FAIL | PASS |
+| POST `/tasks/import` | PASS | PASS |
+| Total | 1 failed, 2 passed | 3 passed |
+
+![IAST sur la version vulnérable](captures/jour4/image-4.png)
+
+![IAST sur la version corrigée](captures/jour4/image-5.png)
+
+L'ancien code insérait directement la donnée dans le texte SQL. Le code corrigé utilise `SELECT * FROM tasks WHERE title LIKE ?` avec un paramètre lié séparé. La suite complète atteint 18 tests réussis en 0,35 s lors de la validation des optimisations, et Ruff ne signale aucune erreur.
+
+#### Limites de l'IAST pédagogique
+
+Cette sonde ne détecte pas la désérialisation YAML non sécurisée, le mode debug, les secrets codés en dur, les dépendances vulnérables, les en-têtes HTTP manquants ou les défauts de contrôle d'accès. Elle observe uniquement les appels SQL instrumentés des parcours testés et recherche un marqueur précis ; elle ne vérifie pas non plus les statuts HTTP des requêtes. Un test passant ne prouve donc pas l'absence de toute injection. Les contrôles SAST, SCA, DAST et les tests fonctionnels restent complémentaires.
+
+### Étape 4 – Performance du pipeline
+
+#### Optimisations appliquées
+
+- **Concurrency dans Security** : groupe `security-${{ github.ref }}` et `cancel-in-progress: true`, afin d'annuler les analyses devenues obsolètes sur la même référence.
+- **Cache Docker dans Security** : Buildx, `cache-from: type=gha,scope=security`, `cache-to: type=gha,mode=max,scope=security`, `load: true` et `push: false`, pour conserver une image locale analysable par Trivy. Les actions ajoutées sont épinglées par SHA.
+- **Timeouts** : `timeout-minutes: 10` sur les deux jobs définis dans CI et les cinq jobs Security. Ils limitent les exécutions anormalement longues, sans accélérer directement les exécutions normales.
+
+La CI disposait déjà du cache pip et de concurrency ; le CD disposait déjà du cache Docker. Ces éléments ne sont pas comptabilisés comme de nouvelles optimisations. Les filtres `paths-ignore` n'ont pas été ajoutés aux workflows obligatoires pour éviter des checks requis absents.
+
+#### Mesures
+
+Les durées initiales sont calculées sur cinq exécutions terminées de CI et Security (`createdAt` → `updatedAt`). Les deux nouveaux passages portent sur les mêmes runs de la PR #53 ; la relance est mesurée depuis `run_started_at`. Les périmètres et temps de file d'attente peuvent différer : les comparaisons sont indicatives.
+
+| Workflow | Durée avant | Optimisation | Durée après |
+|---|---:|---|---:|
+| CI | 42,8 s (moyenne) | Timeout | 27 s puis 31 s ; moyenne 29 s |
+| Security | 52,4 s (moyenne recalculée) | Concurrency, cache Docker, timeout | 66 s cache froid ; 46 s cache chaud |
+| CD | 64 min 34 s (médiane de 4 succès initiaux) | Cache déjà existant ; aucune nouvelle optimisation | 1 min 46 s |
+| DAST | Inexistant | Nouveau workflow, timeout 15 min | 1 min 25 s (manuel) |
+
+| Mesure complémentaire | Premier passage | Relance |
+|---|---:|---:|
+| Job Image (Trivy et SBOM) | 63 s | 41 s |
+| Run CI 47088433065 | 27 s | 31 s |
+| Run Security 47088433114 | 66 s | 46 s |
+
+Le deuxième passage Security réduit la durée de 30,3 % par rapport au premier et de 12,2 % par rapport à la moyenne initiale recalculée. Le job Image diminue de 34,9 %. La CI présente une réduction observée de 32,2 % en moyenne, sans preuve de causalité avec les timeouts. Les délais d'approbation humaine rendent les mesures CD non directement comparables (un ancien CD a duré 18 h 54 min 56 s).
+
+![Durées après optimisation](captures/jour4/image-8.png)
+
+Les logs attestent l'importation du cache GHA et neuf étapes `CACHED` (#8 à #16). Les caches Gitleaks et Trivy sont également utilisés mais préexistaient à cette optimisation. La réutilisation des couches OS doit être accompagnée d'une politique de reconstruction périodique pour intégrer les mises à jour de sécurité.
+
+![Preuve de réutilisation du cache Docker](captures/jour4/image-9.png)
+
+Les neuf checks de la PR #53 ont réussi : lint, tests Python 3.11 et 3.12, Gitleaks, Semgrep SAST, Bandit, SCA, Image/SBOM et Semgrep OSS. Les avertissements de dépréciation Node.js 20 sont non bloquants et constituent une piste de maintenance.
+
+![Neuf checks GitHub réussis](captures/jour4/image-7.png)
+
+### Étape 5 – Indicateurs DORA et SLO
+
+Commande : `python scripts/dora.py --jours 7`.
+
+```text
+=== Indicateurs DORA sur 7 jours ===
+Fréquence de déploiement : 13, soit 1.86 par jour
+Délai de mise en production : médiane 4.2 min
+Taux d'échec des changements : 8 % (1 rollback(s))
+Temps de restauration (rollback) : médiane 1.7 min
+
+=== Performance de la CI (95 exécutions) ===
+Durée médiane : 0.5 min, p95 : 0.8 min
+Taux de succès : 97 %
+SLO 95 % des CI < 10 min : respecté
+```
+
+![Résultats DORA et SLO](captures/jour4/image-6.png)
+
+#### Analyse critique du script fourni
+
+| Indicateur | Hypothèse réelle du script | Limite et amélioration proposée |
+|---|---|---|
+| Deployment Frequency | Un workflow CD réussi compte comme un déploiement. | Les runners sont temporaires ; compter les déploiements réellement réalisés en production, en dédupliquant les versions. |
+| Lead Time for Changes | Date du committer du SHA jusqu'à `updatedAt` du CD réussi. | Le SHA peut être un commit de fusion ; la mesure inclut l'attente d'approbation. Relier les changements individuels au déploiement réel. |
+| Change Failure Rate | (CD en échec + tous les rollbacks terminés) / (CD réussis + CD en échec). | Peut compter des échecs avant production et compter deux fois un incident ; relier incidents et déploiements uniques. |
+| Temps de restauration | `createdAt` → `updatedAt` des rollbacks réussis. | Ne mesure pas le délai de détection ni le retour réel du service ; utiliser la télémétrie et les horodatages d'incidents. |
+| SLO CI | P95 des durées arrondies en minutes des CI terminées ; le code compare `p95 <= 10`. | Le seuil affiché est strictement inférieur à 10 min, mais le test accepte 10 min. Calculer directement la proportion des durées brutes strictement inférieures à 600 s. |
+
+Le script limite la collecte à 200 runs par workflow et filtre sur la date de création. Il ne mesure pas un SLO de disponibilité de l'application. Les chiffres constituent donc des indicateurs pédagogiques, et non des mesures fiables d'une production réelle sans instrumentation complémentaire.
+
+### Étape 6 – Analyse de cause principale (RCA)
+
+#### Symptôme et composant défaillant
+
+Le 3 décembre, le workflow DAST [47090110034](https://github.com/alissersdv/vincitasks/actions/runs/47090110034), job `DAST (OWASP ZAP)`, étape `Scan OWASP ZAP`, s'est arrêté avant le scan :
+
+```text
+cp: cannot stat 'zap-rules.tsv': No such file or directory
+Process completed with exit code 1.
+```
+
+L'archivage a ensuite échoué car les rapports n'avaient pas été produits. Le composant défaillant relève de la configuration et de l'orchestration CI/CD, pas d'une vulnérabilité détectée dans l'application.
+
+![Échec DAST : configuration ZAP absente](captures/jour4/image-12.png)
+
+Le Checkout confirme le SHA `0fd032226ead04e2824a2517cb88c58826080aad`, correspondant au CD historique [46920601037](https://github.com/alissersdv/vincitasks/actions/runs/46920601037) de la PR #50. Celui-ci s'est terminé après l'introduction du DAST. Le nouveau CD [47089609059](https://github.com/alissersdv/vincitasks/actions/runs/47089609059) concerne le SHA `23f07cd776e58945d8ff9b35c4cb8f3a415a23e9` qui contient les fichiers ZAP.
+
+#### Les cinq pourquoi
+
+| Pourquoi ? | Réponse |
+|---|---|
+| 1. Pourquoi le scan a-t-il échoué ? | La commande de copie ne trouve pas `zap-rules.tsv`. |
+| 2. Pourquoi ce fichier est-il absent ? | Le commit récupéré est antérieur à l'introduction du DAST. |
+| 3. Pourquoi cette version a-t-elle été récupérée ? | Le Checkout utilise `github.event.workflow_run.head_sha` pour analyser la version concernée par le CD. |
+| 4. Pourquoi l'ancien CD déclenche-t-il ce nouveau workflow ? | Le CD historique s'est terminé après l'intégration du DAST sur la branche par défaut. |
+| 5. Pourquoi l'incompatibilité n'a-t-elle pas été détectée plus tôt ? | Aucun contrôle de disponibilité des prérequis DAST n'était prévu pour les versions historiques. |
+
+**Cause principale :** absence de contrôle préalable de compatibilité entre la version analysée et les ressources nécessaires au nouveau workflow.
+
+#### Correction et contrôle préventif
+
+Un contrôle des prérequis est prévu immédiatement après le Checkout : afficher le SHA réellement analysé, vérifier l'existence de `zap-rules.tsv` et interrompre explicitement le job avant la construction Docker si le fichier est absent. L'étape ZAP reçoit l'identifiant `zap` et l'archivage est conditionné à son exécution effective (succès ou échec), sans masquer une alerte bloquante.
+
+![Modification du workflow : contrôle préventif](captures/jour4/image-13.png)
+
+Ce contrôle détecte l'incompatibilité plus tôt et évite une erreur secondaire d'archivage. Il ne rend pas les anciennes versions compatibles et ne doit pas transformer un scan non exécuté en validation de sécurité. La capture du contrôle ne constitue pas à elle seule une preuve de fusion ni de réussite de la nouvelle version du workflow ; la validation GitHub de cette dernière modification reste à confirmer.
+
+### Actualisation de la matrice PSSI
+
+Cette actualisation complète la matrice R1 à R10 du jour 3, sans transformer les contrôles partiels en conformité totale.
+
+| Règle | Contrôle du jour 4 | Preuve | Limite |
+|---|---|---|---|
+| R3 | Trivy et pip-audit restent actifs après optimisation | PR #53, neuf checks réussis | Cache OS à rafraîchir régulièrement ; contrôle de l'image exacte livrée à renforcer. |
+| R4 | Semgrep et Bandit conservés, IAST ajouté aux tests | PR #53, tests IAST | Semgrep demeure non bloquant ; IAST ne remplace pas le SAST. |
+| R5 / R6 | Image analysée et SBOM CycloneDX archivé | Job Image réussi avec cache chaud | Pas de garantie nouvelle de contrôle du digest effectivement livré à chaque production. |
+| R7 | Actions ajoutées épinglées, permissions minimales du DAST | Workflows versionnés | Toutes les actions historiques ne sont pas épinglées. |
+| R9 | Scan dynamique ZAP, tests des en-têtes, rapports HTML/JSON | Exécutions DAST réussies et artefact | **Partiellement couverte** : analyse après CD, pas de barrière avant production. |
+| R10 | Rapports DAST archivés 90 jours | Artefact `rapports-dast` | La conservation globale de tous les logs et preuves reste à vérifier. |
+
+Pour couvrir R9, une évolution consisterait à scanner l'image immuable déployée en recette après son smoke test, puis à rendre le succès DAST obligatoire avant le job `deploy-production` et son approbation. Une couverture API plus complète pourrait utiliser une définition OpenAPI et des scénarios authentifiés adaptés.
+
+### Bilan du jour 4
+
+Les scans DAST local et GitHub, les tests de non-régression HTTP et IAST, les trois optimisations ainsi que les mesures DORA ont été réalisés. Les résultats confirment 18 tests locaux réussis et neuf checks réussis sur la PR #53 fusionnée. L'analyse RCA explique un échec réel de cohérence entre versions ; le contrôle préventif doit encore être validé sur GitHub.
