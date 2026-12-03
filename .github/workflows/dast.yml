@@ -1,0 +1,87 @@
+name: DAST
+
+on:
+  workflow_run:
+    workflows: ["CD"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  dast:
+    name: DAST (OWASP ZAP)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Construction de l'image
+        run: docker build -t vincitasks:dast .
+
+      - name: Demarrage de VinciTasks
+        run: |
+          docker run -d \
+            --name vincitasks-dast \
+            -p 127.0.0.1:8000:8000 \
+            vincitasks:dast
+
+      - name: Verification de la disponibilite
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8000/health; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs vincitasks-dast
+          exit 1
+
+      - name: Creation d'une tache de test
+        run: |
+          curl -fsS -X POST \
+            http://localhost:8000/tasks \
+            -H "Content-Type: application/json" \
+            -d '{"title":"Test DAST OWASP ZAP"}'
+
+      - name: Scan OWASP ZAP
+        run: |
+          mkdir -p zap-reports
+          cp zap-rules.tsv zap-reports/
+          chmod a+w zap-reports
+
+          docker run --rm --network host \
+            -v "$PWD/zap-reports:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:stable \
+            zap-baseline.py \
+            -t http://localhost:8000/tasks \
+            -c zap-rules.tsv \
+            -r zap-rapport.html \
+            -J zap-rapport.json \
+            -I
+
+      - name: Archivage des rapports ZAP
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rapports-dast
+          path: |
+            zap-reports/zap-rapport.html
+            zap-reports/zap-rapport.json
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Nettoyage
+        if: always()
+        run: docker rm -f vincitasks-dast || true
